@@ -19,6 +19,8 @@ installationTerminated() { while [ -e "$USBROOT" ]; do sleep 1; done; output "RE
 
 instutility &
 sleep 2
+# FMods' standard installer screen (its own branding image) with a line naming this mod and its author
+output "DEV ${FANCYNAME} v${VERSION} - Developed by ${AUTHOR}" 2
 
 progress 20
 output "Setting RW permissions to FS..." 1

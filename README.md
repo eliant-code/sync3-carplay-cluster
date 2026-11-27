@@ -14,6 +14,14 @@ Requirements: SYNC 3 jailbroken with FMods (Jailbreak + FMods USB Installer), an
 
 The iPhone can be connected before or after SYNC starts.
 
+### About the installation screen
+
+The install and uninstall sticks use FMods' standard installer screen (`instutility`, part of FMods Tools), the same one every FMods mod uses. Its splash image, credited to Au{R}oN / A-TEAM, is built into FMods Tools and can't be changed by a mod. On top of it, this mod adds a line of text naming the mod and its author:
+
+> CarPlay Cluster Directions v1.0 - Developed by EliAnt
+
+The mod itself was created by EliAnt. FMods supplies only the installer screen and the start-up launcher it relies on.
+
 ## Uninstall
 
 Do the same with `mod/uninstall/`. It removes the bridge and the start-up script, restores the original iPhone settings template from the backup taken at install, and removes the `CARPLAY_CLUSTER` entry from the installed-mods list.

@@ -33,6 +33,8 @@ fi
 
 instutility &
 sleep 2
+# FMods' standard installer screen (its own branding image) with a line naming this mod and its author
+output "DEV ${FANCYNAME} v${VERSION} - Developed by ${AUTHOR}" 2
 
 progress 10
 output "Saving a backup of the original iPhone settings template..." 1
