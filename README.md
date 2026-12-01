@@ -35,7 +35,7 @@ This mod connects those parts. It turns route guidance on, then passes the direc
 
 ## Requirements
 
-- SYNC 3.4, jailbroken with **FMods** (Jailbreak + FMods USB Installer), and **FMods Tools 3.2 or newer** (3.4 recommended). The mod uses the Tools' start-up launcher, which arrived in Tools 3.0 (3.0 and 3.1 were internal releases, so 3.2 is the first public one), and Tools 3.2's installer screen program, which displays the mod's own install screens. With older Tools the installer stops and says so.
+- SYNC 3.4, jailbroken with **FMods** (Jailbreak + FMods USB Installer), and **FMods Tools 3.4 or newer**, the version it was tested with. The mod uses the Tools' start-up launcher and installer screen program. With older Tools the installer stops and says so, without changing anything.
 - A car with factory navigation, or a cluster configured for turn-by-turn display. Cars without factory navigation are untested; they may need cluster or APIM configuration changes in FORScan.
 - An iPhone on wired CarPlay, or through an aftermarket wireless CarPlay dongle. Dongles are untested so far: they'll work only if the dongle passes CarPlay's route guidance through to SYNC. Reports welcome.
 - Metric units are tested; miles/feet are untested.

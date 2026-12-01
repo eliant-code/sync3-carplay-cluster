@@ -1,7 +1,7 @@
 #!/bin/sh
 # CarPlay Cluster Directions v1.1.2 - FMods mod by EliAnt (installs fresh, or upgrades an earlier version in place)
 # Shows CarPlay turn-by-turn directions (Apple Maps, Google Maps) in the SYNC 3.4 instrument cluster.
-# Requires FMods Tools 3.0 or newer (for the boot launcher).
+# Requires FMods Tools 3.4 or newer (the version it was tested with).
 MODNAME="CARPLAY_CLUSTER"
 FANCYNAME="CarPlay Cluster Directions"
 VERSION="1.1.2"
@@ -42,12 +42,15 @@ for p in /fs/mp/apps/MM_ProjectionService /fs/mp/apps/VS_ClusterProxyServer /fs/
   log "$p: size $(size "$p") cksum $(cksum "$p" 2>&1 | awk '{print $1}')"
 done
 
-# FMods Tools 3.0+ provides the boot launcher (/fs/mp/scripts/launch/launch_fmodslauncher.sh).
-# Older Tools versions record themselves as MODS_TOOLS_x.y, newer as FMODS_TOOLS_x.y.
+# FMods Tools records its version in mods_tools.txt (FMODS_TOOLS_x.y; very old versions MODS_TOOLS_x.y).
+# 3.0+ provides the boot launcher (/fs/mp/scripts/launch/launch_fmodslauncher.sh).
 LINE=$(grep "MODS_TOOLS" /fs/rwdata/dev/mods_tools.txt 2>/dev/null | head -1)
 log "mods_tools.txt: [$LINE]; launcher: $(ls /fs/mp/scripts/launch/launch_fmodslauncher.sh 2>&1)"
-if [ ! -f /fs/mp/scripts/launch/launch_fmodslauncher.sh ]; then
-  abort "FMods Tools 3.0 or newer is needed (found: ${LINE:-none}). Install FMods Tools v3.4 first, then run this stick again."
+# Tested with FMods Tools 3.4 (it writes FMODS_TOOLS_3.4); require 3.4 or newer.
+TV=$(echo "$LINE" | sed 's/.*_//')
+TOOLS_OK=$(echo "$TV" | awk -F. '{ if (($1+0) > 3 || (($1+0) == 3 && ($2+0) >= 4)) print 1; else print 0 }')
+if [ "$TOOLS_OK" != 1 ] || [ ! -f /fs/mp/scripts/launch/launch_fmodslauncher.sh ]; then
+  abort "FMods Tools 3.4 or newer is needed (found: ${LINE:-none}). Install FMods Tools v3.4 first, then run this stick again."
 fi
 [ -f "$TEMPLATE" ] || abort "iPhone settings template not found. Installation aborted."
 [ -f "$FILES_DIR/apps/cpnav" ] || abort "The stick is incomplete (bridge program missing). Copy the whole SyncMyMod folder again."
