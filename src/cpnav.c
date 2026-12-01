@@ -1,13 +1,18 @@
 /*
- * cpnav - CarPlay route guidance -> SYNC 3 instrument cluster bridge (test build)
+ * cpnav - CarPlay route guidance -> SYNC 3.4 instrument cluster bridge
+ * Part of "CarPlay Cluster Directions" by EliAnt.
  *
- * Reads Apple route-guidance data that mm-ipod publishes in PPS (needs the
- * [gdisplay]/[guidance] iap2 settings) and feeds it to the cluster through the
- * same path Android Auto uses: a 0x118-byte "GAL nav" message sent to
- * MM_GalService's nav-data sink (McSend to "GAL Application", cmd 0x3018),
- * which forwards it to the projection service and on to VS_ClusterProxyServer.
+ * Reads the route guidance that SYNC's iPhone driver (mm-ipod) publishes in PPS once the
+ * [gdisplay]/[guidance] iAP2 settings are on, and feeds it to the cluster program
+ * (VS_ClusterProxyServer) the way Ford's own software does:
+ *   - arrows, distance and next street: the Android Auto ("GAL") path, a 0x118-byte message
+ *     sent to MM_GalService (McSend to "GAL Application", cmd 0x3018);
+ *   - distance/time to destination and "route ended": Ford nav's own path (cmd 0x5002 to
+ *     VS_CLUSTER_PROXY), which the Android Auto path can't carry;
+ *   - hybrid (analogue) clusters: while guiding, the projection-navigation status that
+ *     Android Auto uses (cmd 0x4005); SYNC's own status is put back when guidance ends.
  *
- * Usage: cpnav <logfile> [--demo SECONDS] [--run SECONDS]
+ * Usage: cpnav <logfile|-> [--demo SECONDS] [--run SECONDS]
  *   --demo N : send a fixed sequence of test arrows for N seconds (no phone needed)
  *   --run N  : bridge live CarPlay guidance for N seconds (0 = forever)
  */
@@ -22,6 +27,8 @@
 #include <time.h>
 #include <pthread.h>
 
+#define CPNAV_VERSION "1.1.2"
+
 /* Ford message-queue API (plain C exports of libNS_FrameworkUnified.so) */
 extern void *McOpenSender(const char *name);
 extern int   McSend(void *h, const char *src, unsigned int cmd, unsigned int len, const void *data);
@@ -32,95 +39,195 @@ extern int   McClose(void *h);
 #define MSG_LEN   0x118
 #define CMD_GAL_NAV 0x3018
 
+static void put32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
+static uint32_t get32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+
+/* ---------- log (shared by both threads; lives in RAM, kept under ~1 MB) ---------- */
 static FILE *g_log;
 static const char *g_logpath = NULL;
+static pthread_mutex_t g_logmu = PTHREAD_MUTEX_INITIALIZER;
 static void logf_(const char *fmt, ...) {
-    if (!g_log) return;
-    time_t t = time(NULL); struct tm tmv; localtime_r(&t, &tmv);
-    fprintf(g_log, "[%02d:%02d:%02d] ", tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
-    va_list ap; va_start(ap, fmt); vfprintf(g_log, fmt, ap); va_end(ap);
-    fputc('\n', g_log); fflush(g_log);
-    if (g_logpath && ftell(g_log) > 1000000) {      /* keep the log under ~1 MB (it lives in RAM) */
-        FILE *f = freopen(g_logpath, "w", g_log); g_log = f;
+    pthread_mutex_lock(&g_logmu);
+    if (g_log) {
+        time_t t = time(NULL); struct tm tmv; localtime_r(&t, &tmv);
+        fprintf(g_log, "[%02d:%02d:%02d] ", tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
+        va_list ap; va_start(ap, fmt); vfprintf(g_log, fmt, ap); va_end(ap);
+        fputc('\n', g_log); fflush(g_log);
+        if (g_logpath && ftell(g_log) > 1000000) g_log = freopen(g_logpath, "w", g_log);
     }
+    pthread_mutex_unlock(&g_logmu);
 }
 
-/* ---------- sending ---------- */
+/* ---------- sending: Android Auto (GAL) path ---------- */
 static int send_msg(const uint8_t *buf, const char *what) {
     void *h = McOpenSender("GAL Application");
     if (!h) { logf_("McOpenSender failed (%s)", what); return -1; }
     int r = McSend(h, "GalManager", CMD_GAL_NAV, MSG_LEN, buf);
     McClose(h);
-    logf_("sent %s type=0x%04x rc=%d", what, *(const uint32_t *)buf, r);
+    logf_("sent %s type=0x%04x rc=%d", what, get32(buf), r);
     return r;
 }
 
-static void send_status(int active) {
-    uint8_t m[MSG_LEN]; memset(m, 0, sizeof m);
-    *(uint32_t *)m = 0x500B;
-    m[8] = active ? 1 : 0;               /* Ford: 1 active, 0 inactive (cluster treats any non-zero as active) */
-    send_msg(m, active ? "status ACTIVE" : "status INACTIVE");
+/* ---------- hybrid-cluster fix: projection navigation status (cmd 0x4005) ----------
+ * The hybrid cluster shows only "Apple CarPlay" while the projection-navigation status
+ * says CarPlay; with Android Auto's status it shows the arrows. So while guiding we send
+ * Android Auto's status, and when guidance ends we put SYNC's own status back.
+ * SYNC's own status is read (read-only) from MM_ProjectionService's memory: its
+ * CClusterInfo object (gClusterInfo @0x198620) stores every status it sends at +0x848,
+ * just before sending it (CClusterInfo::SendNaviStatus). We use the fix only after that
+ * memory has once held a valid CarPlay status, and we always restore what SYNC last sent -
+ * read at restore time, so a phone unplugged during guidance is restored correctly too. */
+#define PS_STATUS_ADDR (0x198620 + 0x848)
+static int g_proj_aa = 0; static time_t g_proj_last = 0;
+static int g_arrive_aa = 0; static time_t g_restore_at = 0;   /* CPNAV_ARRIVE_AA=1: test option */
+static uint8_t g_cp_status[16]; static int g_have_cp = 0, g_cp_addr_ok = 0;
+static time_t g_cp_try = 0; static int g_cp_quiet = 0;          /* log the first failure per trip only */
+
+static int ps_read(uint8_t b[16]) {
+    const char *pid = getenv("CPNAV_PS_PID");
+    memset(b, 0, 16);
+    if (!pid || !*pid) return -1;
+    char path[64]; snprintf(path, sizeof path, "/proc/%s/as", pid);
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -2;
+    int ok = lseek(fd, PS_STATUS_ADDR, SEEK_SET) == PS_STATUS_ADDR && read(fd, b, 16) == 16;
+    close(fd);
+    return ok ? 0 : -3;
+}
+static int is_carplay_status(const uint8_t b[16]) {
+    uint64_t sup; memcpy(&sup, b + 8, 8);
+    return get32(b) == 0 && b[4] == 1 && sup == 0x2000ULL;   /* DeviceType 0 (CarPlay), active */
+}
+/* Called at the start of a trip and then every 5 s until it succeeds. */
+static int check_carplay_status(void) {
+    uint8_t b[16]; int r = ps_read(b);
+    if (r == 0 && is_carplay_status(b)) {
+        memcpy(g_cp_status, b, 16); g_cp_addr_ok = 1;
+        logf_("SYNC CarPlay status read: b5=%d b6=%d", b[5], b[6]);
+        return 1;
+    }
+    if (!g_cp_quiet) {
+        if (r == -1) logf_("hybrid fix off: no projection service pid");
+        else if (r) logf_("hybrid fix off for now: cannot read projection service (%d)", r);
+        else logf_("hybrid fix off for now: status %02x%02x%02x%02x %02x %02x %02x is not CarPlay",
+                   b[0], b[1], b[2], b[3], b[4], b[5], b[6]);
+    }
+    g_cp_quiet = 1;
+    return 0;
+}
+static void send_status_4005(const uint8_t m[16], const char *what) {
+    void *h = McOpenSender("VS_CLUSTER_PROXY");
+    int r = h ? McSend(h, "ProjectionManager", 0x4005, 16, m) : -1;
+    if (h) McClose(h);
+    if (r || strcmp(what, "android-auto") || !g_proj_aa) logf_("projection nav status -> %s rc=%d", what, r);
+    g_proj_last = time(NULL);
+}
+static void proj_aa(void) {
+    uint8_t m[16]; memset(m, 0, sizeof m);
+    uint64_t sup = 0x0e3fa070ULL;
+    put32(m, 1); m[4] = 1; m[5] = 1; memcpy(m + 8, &sup, 8);   /* Android Auto, active */
+    send_status_4005(m, "android-auto");
+    g_proj_aa = 1;
+}
+static void proj_restore(void) {
+    if (!g_proj_aa) return;
+    uint8_t b[16];
+    if (g_cp_addr_ok && ps_read(b) == 0) {
+        char what[64];
+        snprintf(what, sizeof what, "SYNC's current (type %u, active %u)", get32(b), b[4]);
+        send_status_4005(b, what);
+    } else if (g_cp_addr_ok) {
+        send_status_4005(g_cp_status, "SYNC's CarPlay (saved copy)");
+    }
+    g_proj_aa = 0;
+}
+static void proj_restore_due(void) {
+    if (g_restore_at && time(NULL) >= g_restore_at) { g_restore_at = 0; proj_restore(); }
+}
+static void proj_keepalive(void) {
+    if (g_restore_at) return;
+    if (g_proj_aa && time(NULL) - g_proj_last >= 5) proj_aa();
 }
 
-static void send_road(const char *road) {
-    uint8_t m[MSG_LEN]; memset(m, 0, sizeof m);
-    *(uint32_t *)m = 0x500A;
-    strncpy((char *)m + 8, road ? road : "", 255);
-    send_msg(m, "road");
-}
-
-/* Native nav-manager path: cmd 0x5002 straight to the cluster program (attached on NS_ANY_SRC).
- * Message 0x1a88 bytes: u32 id at +0, payload at +8. Used only for 0x500f (distance/time to
- * destination), which the Android Auto path cannot carry (it always sends 0 = "at destination"). */
+/* ---------- sending: Ford nav's own path ----------
+ * cmd 0x5002 straight to the cluster program (attached on NS_ANY_SRC). Message 0x1a88 bytes:
+ * u32 id at +0, payload at +8. Used for 0x500f (distance/time to destination) and 0x500b
+ * (route status). It must never block the bridge: 2 s limit per send; after a failure it
+ * pauses for 60 s, and after 3 timeouts it stays off. */
 #define NAV_LEN 0x1a88
 static volatile sig_atomic_t g_alarm = 0;
-static int g_native_off = 0;
+static time_t g_native_pause_until = 0; static int g_native_timeouts = 0;
 static void on_alarm(int sig) { (void)sig; g_alarm = 1; }
 static int send_native(uint32_t id, const void *payload, unsigned plen, const char *what) {
     static uint8_t m[NAV_LEN];
-    if (g_native_off) return -1;
+    static int n_ok = 0;
+    if (g_native_timeouts >= 3) return -1;
+    if (g_native_pause_until && time(NULL) < g_native_pause_until) return -1;
     memset(m, 0, sizeof m);
-    memcpy(m, &id, 4);
+    put32(m, id);
     if (plen > NAV_LEN - 8) plen = NAV_LEN - 8;
     memcpy(m + 8, payload, plen);
-    /* never let this path block the bridge: 2 s limit, and give up on it after any failure */
     struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_handler = on_alarm; sigaction(SIGALRM, &sa, NULL);
     g_alarm = 0; alarm(2);
     void *h = McOpenSender("VS_CLUSTER_PROXY");
     int r = -1;
-    if (h && !g_alarm) { r = McSend(h, "CPNAV", 0x5002, NAV_LEN, m); }
+    if (h && !g_alarm) r = McSend(h, "CPNAV", 0x5002, NAV_LEN, m);
     alarm(0);
     if (h) McClose(h);
     if (!h || r || g_alarm) {
-        logf_("native path disabled (%s): open=%s rc=%d timeout=%d", what, h ? "ok" : "fail", r, (int)g_alarm);
-        g_native_off = 1; return -1;
+        if (g_alarm) g_native_timeouts++;
+        g_native_pause_until = time(NULL) + 60;
+        logf_("native path paused (%s): open=%s rc=%d timeout=%d%s", what, h ? "ok" : "fail", r, (int)g_alarm,
+              g_native_timeouts >= 3 ? " - off until restart" : " - retry in 60 s");
+        return -1;
     }
-    static int n_ok = 0;
-    if (r || n_ok++ % 30 == 0) logf_("sent %s native id=0x%x rc=%d", what, id, r);
-    return r;
+    g_native_pause_until = 0;
+    if (n_ok++ % 30 == 0) logf_("sent %s native id=0x%x rc=%d", what, id, r);
+    return 0;
 }
 static void send_dist_to_dest(uint32_t secs, uint64_t dist_m) {
     uint8_t p[16]; memset(p, 0, sizeof p);
     memcpy(p, &secs, 4); memcpy(p + 8, &dist_m, 8);
     send_native(0x500f, p, sizeof p, "dist-to-dest");
 }
-
-/* 0x5008: current street (NavClusterCurStreetInfo at +8: u8 speed limit, name at +0x10) */
-static void send_curr_street(const char *name) {
-    uint8_t m[MSG_LEN]; memset(m, 0, sizeof m);
-    *(uint32_t *)m = 0x5008;
-    m[8] = 0;                            /* speed limit unknown */
-    strncpy((char *)m + 0x10, name ? name : "", 255 - 8);
-    send_msg(m, "current street");
+static void send_route_ended_native(void) {
+    /* Ford nav ends a route with ActiveStatus 0 on its own path ("Nav Active route status: 0") */
+    uint8_t p[8]; memset(p, 0, sizeof p);
+    send_native(0x500b, p, sizeof p, "route-status 0");
 }
 
-/* 0x5007: destination name (as MM_GalService sends it: string at +8) */
+/* ---------- GAL messages ---------- */
+static void send_status(int active) {
+    uint8_t m[MSG_LEN]; memset(m, 0, sizeof m);
+    put32(m, 0x500B);
+    m[8] = active ? 1 : 0;               /* 1 active, 0 inactive (the cluster treats any non-zero as active) */
+    send_msg(m, active ? "status ACTIVE" : "status INACTIVE");
+    if (active) {
+        /* check SYNC's status afresh for every trip */
+        g_restore_at = 0; g_cp_quiet = 0; g_cp_try = time(NULL);
+        g_have_cp = check_carplay_status();
+        if (g_have_cp) proj_aa();
+    } else if (g_proj_aa) {
+        if (g_arrive_aa) g_restore_at = time(NULL) + 5;
+        else proj_restore();
+    }
+}
+
+static void send_road(const char *road) {
+    uint8_t m[MSG_LEN]; memset(m, 0, sizeof m);
+    put32(m, 0x500A);
+    strncpy((char *)m + 8, road ? road : "", 255);
+    send_msg(m, "road");
+}
+
+/* 0x5007 destination info. Ford nav sends it once, on arrival: name at +8 (char[256]),
+ * +0x100 total distance travelled (m), +0x104 total time (s).
+ * (0x5008, current street, is never sent: Ford nav always sends it blank, and a non-empty one
+ * makes the cluster pop up the text.) */
 static void send_dest(const char *name, uint32_t dist_m, uint32_t secs) {
     uint8_t m[MSG_LEN]; memset(m, 0, sizeof m);
-    *(uint32_t *)m = 0x5007;
+    put32(m, 0x5007);
     strncpy((char *)m + 8, name ? name : "", 255);
-    /* NavClusterDestInfo: +0x100 distance to destination (m), +0x104 time to destination (s).
-     * v3 left these 0 = "arrived", so the cluster flashed its destination/goal view. */
     memcpy(m + 8 + 0x100, &dist_m, 4);
     memcpy(m + 8 + 0x104, &secs, 4);
     send_msg(m, "destination");
@@ -135,9 +242,21 @@ typedef struct {
     uint32_t side;      /* +0x24: 0 right-hand traffic, 1 left-hand traffic */
 } sym_t;
 
+/* Close-up (centre) view: Ford nav switches about 30 s before the turn (400 m in town,
+ * ~700 m on faster roads). g_speed is estimated from the falling distance; the switch is
+ * latched per maneuver so it doesn't flicker if you slow down. */
+static double g_speed = 0; static int g_approach = 0;
+static double now_s(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec + ts.tv_nsec / 1e9; }
+static uint64_t approach_dist(void) {
+    double d = g_speed * 30.0;
+    if (d < 400) d = 400;
+    if (d > 1000) d = 1000;
+    return (uint64_t)d;
+}
 static void send_symbol(const sym_t *s, uint64_t dist_m, int gunit, double disp) {
+    proj_keepalive();
     uint8_t m[MSG_LEN]; memset(m, 0, sizeof m);
-    *(uint32_t *)m = 0x5009;
+    put32(m, 0x5009);
     memcpy(m + 0x08, &dist_m, 8);
     m[0x14] = s->seg; m[0x15] = s->dir;
     memcpy(m + 0x18, &s->code, 4);
@@ -149,7 +268,11 @@ static void send_symbol(const sym_t *s, uint64_t dist_m, int gunit, double disp)
     if (gunit == 6 || gunit == 7) { ucode = 7; val = (uint16_t)(e3 / 5000); if (gunit == 7) val = (uint16_t)(val * 3); }
     else if (gunit == 4 || gunit == 5) { ucode = 3; val = (uint16_t)(e3 / 100); }
     else if (gunit == 2 || gunit == 3) { ucode = 1; val = (uint16_t)(e3 / 100); }
-    else { ucode = dist_m < 400 ? 4 : 5; val = (uint16_t)(e3 / 5000); }  /* Ford nav: 4 = approach (centre view + name) */
+    else {
+        if (dist_m < approach_dist()) g_approach = 1;
+        ucode = g_approach ? 4 : 5;                 /* Ford nav: 4 = close-up (centre view + name) */
+        val = (uint16_t)(e3 / 5000);
+    }
     m[0x28] = gunit > 3; m[0x29] = ucode; memcpy(m + 0x2a, &val, 2);
     char what[96];
     snprintf(what, sizeof what, "symbol code=%u dir=0x%02x side=%u dist=%llum unit=%d disp=%.1f",
@@ -192,6 +315,7 @@ static sym_t map_maneuver(int t, int lht, int exit_angle, int have_angle) {
     }
     return s;
 }
+static int is_arrive_type(int t) { return t == 10 || t == 12 || t == 24 || t == 25 || t == 27; }
 
 /* ---------- PPS helpers ---------- */
 #define MAXKV 40
@@ -209,14 +333,20 @@ static void obj_set(obj_t *o, const char *k, const char *v) {
 static void obj_del(obj_t *o, const char *k) {
     for (int i = 0; i < o->n; i++) if (!strcmp(o->kv[i].k, k)) { o->kv[i] = o->kv[--o->n]; return; }
 }
-/* apply PPS text ("[n]@obj\nkey:enc:value\n-key\n...") onto o */
+/* Apply PPS text ("@obj\nkey:enc:value\n-key\n...") onto o. Both threads call this, so it
+ * splits lines itself (strtok keeps hidden state and isn't safe across threads). */
 static void obj_apply(obj_t *o, char *txt) {
-    for (char *line = strtok(txt, "\n"); line; line = strtok(NULL, "\n")) {
-        if (line[0] == '@' || line[0] == '[' || line[0] == 0) continue;
-        if (line[0] == '-') { obj_del(o, line + 1); continue; }
-        char *c1 = strchr(line, ':'); if (!c1) continue;
-        char *c2 = strchr(c1 + 1, ':'); if (!c2) continue;
-        *c1 = 0; obj_set(o, line, c2 + 1);
+    char *line = txt;
+    while (line && *line) {
+        char *nl = strchr(line, '\n');
+        if (nl) *nl = 0;
+        if (line[0] == '-') obj_del(o, line + 1);
+        else if (line[0] != '@' && line[0] != '[' && line[0] != 0) {
+            char *c1 = strchr(line, ':');
+            char *c2 = c1 ? strchr(c1 + 1, ':') : NULL;
+            if (c2) { *c1 = 0; obj_set(o, line, c2 + 1); }
+        }
+        line = nl ? nl + 1 : NULL;
     }
 }
 static int read_obj(const char *path, obj_t *o) {
@@ -226,40 +356,80 @@ static int read_obj(const char *path, obj_t *o) {
     buf[n] = 0; o->n = 0; obj_apply(o, buf); return 0;
 }
 static int geti(const obj_t *o, const char *k, int def) { const char *v = obj_get(o, k); return v ? atoi(v) : def; }
+/* Display strings may use a decimal comma ("1,3") depending on the iPhone's region. */
+static double getdisp(const char *s) {
+    char t[32]; snprintf(t, sizeof t, "%s", s);
+    for (char *p = t; *p; p++) if (*p == ',') *p = '.';
+    return atof(t);
+}
+/* First entry of RouteGuidanceManeuverCurrentList ("[3,4]"), or -1 if the list is empty. */
+static int current_index(const obj_t *g) {
+    const char *p = obj_get(g, "RouteGuidanceManeuverCurrentList");
+    if (!p) return -1;
+    const char *b = strchr(p, '['); if (b) p = b + 1;
+    while (*p == ' ') p++;
+    if (*p < '0' || *p > '9') return -1;
+    return atoi(p);
+}
 
-/* maneuver cache filled by a PPS delta subscriber thread */
-#define MAXMAN 64
-typedef struct { int valid; int type; int side; int angle; int have_angle; char road[160]; } man_t;
-static man_t g_man[MAXMAN];
+/* Maneuver cache filled by a PPS delta subscriber thread. Apple numbers the maneuvers of a
+ * route from 0 and sends a few ahead; long routes can have hundreds, so this is a ring keyed
+ * by index (each entry remembers its full index). */
+#define MAXMAN 128
+typedef struct { int valid; int idx; int type; int side; int angle; int have_angle; char road[160]; time_t at; } man_t;
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
+static man_t g_man[MAXMAN];
+/* Apple reuses maneuver numbers when it recalculates or starts a new route. Anything cached
+ * before the last route change is ignored (no stale street names) until Apple resends it. */
+static time_t g_route_reset = 0;
+static void route_changed_at(const char *why, time_t t) {
+    pthread_mutex_lock(&g_mu);
+    if (t > g_route_reset) g_route_reset = t;    /* never move the cut-off back */
+    pthread_mutex_unlock(&g_mu);
+    logf_("route changed (%s): older maneuver details dropped", why);
+}
+/* During a trip (reroute, new destination): Apple sends the new route's maneuvers from 0 at
+ * about the same time it updates the route; keep what arrived in the last 5 s. */
+static void route_changed(const char *why) { route_changed_at(why, time(NULL) - 5); }
+static int man_lookup(int idx, man_t *out) {
+    int ok = 0;
+    if (idx < 0) return 0;
+    pthread_mutex_lock(&g_mu);
+    const man_t *e = &g_man[idx % MAXMAN];
+    if (e->valid && e->idx == idx && e->at >= g_route_reset) { *out = *e; ok = 1; }
+    pthread_mutex_unlock(&g_mu);
+    return ok;
+}
 
 static void *man_thread(void *arg) {
     { sigset_t ss; sigemptyset(&ss); sigaddset(&ss, SIGALRM); pthread_sigmask(SIG_BLOCK, &ss, NULL); }
     (void)arg;
-    obj_t cur; cur.n = 0;
+    static obj_t cur;
+    static char buf[4096];
     for (;;) {
         int fd = open(PPS_MAN "?wait,delta", O_RDONLY);
         if (fd < 0) { sleep(1); continue; }
-        char buf[4096];
+        cur.n = 0;                                  /* the first read returns the whole object */
         for (;;) {
             int n = read(fd, buf, sizeof buf - 1);
             if (n <= 0) break;
             buf[n] = 0; obj_apply(&cur, buf);
             int idx = geti(&cur, "Index", -1);
-            if (idx >= 0 && idx < MAXMAN) {
-                man_t m; memset(&m, 0, sizeof m);
-                m.valid = 1;
-                m.type = geti(&cur, "ManeuverType", 0);
-                m.side = geti(&cur, "DrivingSide", 0);
-                const char *ang = obj_get(&cur, "JunctionElementExitAngle");
-                m.have_angle = ang != NULL; m.angle = ang ? atoi(ang) : 0;
-                const char *r = obj_get(&cur, "AfterManeuverRoadName");
-                if (!r || !*r) r = obj_get(&cur, "ManeuverDescription");
-                snprintf(m.road, sizeof m.road, "%s", r ? r : "");
-                pthread_mutex_lock(&g_mu); g_man[idx] = m; pthread_mutex_unlock(&g_mu);
-                logf_("maneuver[%d] type=%d side=%d angle=%s road=%s", idx, m.type, m.side,
-                      ang ? ang : "-", m.road);
-            }
+            if (idx < 0) continue;
+            man_t m; memset(&m, 0, sizeof m);
+            m.valid = 1; m.idx = idx; m.at = time(NULL);
+            m.type = geti(&cur, "ManeuverType", 0);
+            m.side = geti(&cur, "DrivingSide", 0);
+            const char *ang = obj_get(&cur, "JunctionElementExitAngle");
+            m.have_angle = ang != NULL;
+            m.angle = ang ? atoi(ang) : 0;
+            if (m.angle > 32767) m.angle -= 65536;  /* published as unsigned 16-bit: 65446 = -90 */
+            const char *r = obj_get(&cur, "AfterManeuverRoadName");
+            if (!r || !*r) r = obj_get(&cur, "ManeuverDescription");
+            snprintf(m.road, sizeof m.road, "%s", r ? r : "");
+            pthread_mutex_lock(&g_mu); g_man[idx % MAXMAN] = m; pthread_mutex_unlock(&g_mu);
+            logf_("maneuver[%d] type=%d side=%d angle=%s road=%s", idx, m.type, m.side,
+                  ang ? ang : "-", m.road);
         }
         close(fd); sleep(1);
     }
@@ -273,9 +443,9 @@ static int apple_units_to_google(int u) {
 
 /* ---------- modes ---------- */
 static void run_demo(int secs) {
-    /* v6: right turn onto "TEST ST" from 700 m to 0 in 50 m steps (approach view below 400 m),
-     * distance-to-destination counting down, then the destination flag and the arrival screen. */
-    logf_("demo (v6) for %d s", secs);
+    /* Right turn onto "TEST ST" from 700 m to 0 (close-up view from 400 m), distance to
+     * destination counting down, then the destination flag held at 0 m, then route ended. */
+    logf_("demo for %d s", secs);
     send_status(1);
     sym_t r = map_maneuver(2, 1, 90, 1), f = map_maneuver(12, 1, 0, 0);
     time_t start = time(NULL), end = start + secs, last_road = 0;
@@ -289,102 +459,152 @@ static void run_demo(int secs) {
             if (time(NULL) - last_road >= 4) { send_road("TEST ST"); last_road = time(NULL); }
             send_dist_to_dest(300 - el, 1500 - el * 25);
         } else if (el < 45) {                            /* destination ahead 300 -> 0 m */
+            if (el == 30) g_approach = 0;
             int dist = 300 - (el - 30) * 20; if (dist < 0) dist = 0;
             dist -= dist % 50;
             send_symbol(&f, dist, 1, dist);
             if (time(NULL) - last_road >= 4) { send_road("TEST DEST"); last_road = time(NULL); }
             send_dist_to_dest(45 - el, dist);
         } else if (!arrived) {
-            send_symbol(&f, 0, 1, 0);
             send_dist_to_dest(0, 0);
-            send_dest("TEST DEST", 1500, 60);            /* Ford sends this once, on arrival */
+            send_dest("TEST DEST", 1500, 60);
+            send_symbol(&f, 0, 1, 0);
             arrived = 1; logf_("demo arrived");
+        } else {
+            send_symbol(&f, 0, 1, 0);                    /* hold the flag at 0 m, as on a real trip */
         }
+        proj_restore_due();
         sleep(1);
     }
+    if (arrived) send_route_ended_native();
     send_status(0);
+    if (g_restore_at) { g_restore_at = 0; proj_restore(); }
 }
 
-static int g_last_type_arrive = 0;
 static void run_live(int secs) {
     logf_("live mode for %d s (0 = forever)", secs);
     pthread_t th; pthread_create(&th, NULL, man_thread, NULL);
     time_t end = secs ? time(NULL) + secs : 0;
-    int active = 0, last_idx = -1; char last_road[160] = "";
-    char last_cur[160] = "", last_dst[160] = "";
-    time_t last_sym = 0, last_txt = 0, inactive_since = 0, arrived_at = 0, trip_start = 0;
-    long trip_dist0 = -1; int arrival_sent = 0; time_t last_dsec = 0;
+    int active = 0;
+    int cur_idx = -2, road_sent = 0, nc_logged = 0, lht = 1, last_arrive = 0, arrived_close = 0;
+    char last_road[160] = "";
+    time_t last_sym = 0, last_txt = 0, last_dsec = 0, arrived_at = 0, trip_start = 0;
+    time_t raw_off_since = 0, apple_stop = 0;   /* when Apple's guidance last stopped */
+    long trip_dist0 = -1; int arrival_sent = 0;
+    static char last_dst_rc[160] = ""; int last_cnt = -1, last_state = -1;
+    int sp_idx = -1; uint64_t sp_d = 0; double sp_t = 0;
     while (!end || time(NULL) < end) {
-        obj_t g; g.n = 0;
+        proj_restore_due();
+        static obj_t g; g.n = 0;
         int ok = read_obj(PPS_GUID, &g) == 0;
         int state = ok ? geti(&g, "RouteGuidanceState", 0) : 0;
-        int want = ok && state != 0 && state != 2 && obj_get(&g, "DistanceToNextManeuver") != NULL;
         time_t tnow = time(NULL);
-        if (want) inactive_since = 0;
-        else if (!inactive_since) inactive_since = tnow;
-        /* Apple often never reports Arrived (e.g. stopping in a car park). Treat "final maneuver
-         * and under 30 m to go" as arrival too. */
-        int near_end = ok && want && geti(&g, "DistanceRemaining", 99999) <= 30 && g_last_type_arrive;
+        /* route changes during a trip (reroute, new destination, recalculating). Between trips
+         * the new-trip rule below decides, so turns Apple sent while you looked at the route
+         * before tapping Go are kept. */
+        if (ok) {
+            const char *dn = obj_get(&g, "DestinationName");
+            int cnt = geti(&g, "RouteGuidanceManeuverCount", -1);
+            if (dn && strcmp(dn, last_dst_rc)) { if (active && last_dst_rc[0]) route_changed("destination"); snprintf(last_dst_rc, sizeof last_dst_rc, "%s", dn); }
+            if (cnt != last_cnt) { if (active && last_cnt > 0) route_changed("maneuver count"); last_cnt = cnt; }
+            if (state != last_state) { if (active && (state == 3 || state == 5)) route_changed("recalculating"); last_state = state; }
+        }
+        /* Apple's own view: guiding (not "no route" 0, not "arrived" 2) */
+        int raw_want = ok && state != 0 && state != 2 && obj_get(&g, "DistanceToNextManeuver") != NULL;
+        if (!raw_want) { if (!raw_off_since) raw_off_since = tnow; }
+        else if (raw_off_since) { apple_stop = raw_off_since; raw_off_since = 0; }
+        int want = raw_want;
+        /* Apple often never reports Arrived (e.g. stopping in a car park): treat "final maneuver
+         * and within 30 m" as arrival too. Once arrived that way, stay arrived until 80 m away,
+         * so GPS jitter while parked can't restart the guidance. */
+        int rem = ok ? geti(&g, "DistanceRemaining", 99999) : 99999;
+        int near_end = want && last_arrive && rem <= (arrived_close ? 80 : 30);
+        if (!near_end) arrived_close = 0;
         if (near_end) want = 0;
         if (active && ok && (state == 2 || near_end) && !arrived_at) {
-            /* Apple says Arrived: show the destination flag at 0 m for 15 s */
-            arrived_at = tnow; logf_("arrived");
+            arrived_at = tnow; arrived_close = near_end;
+            logf_("arrived (%s)", near_end ? "within 30 m of the destination" : "Apple says arrived");
             if (!arrival_sent) {
                 const char *dst = obj_get(&g, "DestinationName");
-                long rem = geti(&g, "DistanceRemaining", 0);
                 long trav = trip_dist0 > rem ? trip_dist0 - rem : 0;
                 send_dist_to_dest(0, 0);
                 send_dest(dst ? dst : "", (uint32_t)trav, (uint32_t)(trip_start ? tnow - trip_start : 0));
                 arrival_sent = 1;
             }
         }
-        if (want && !near_end) arrived_at = 0;
+        if (want) arrived_at = 0;                        /* next leg, or driving on */
+        if (active && want && !g_have_cp && tnow - g_cp_try >= 5) {
+            /* the check at the start of the trip failed (e.g. the phone was still connecting) */
+            g_cp_try = tnow;
+            if ((g_have_cp = check_carplay_status())) proj_aa();
+        }
+        if (active && want && g_have_cp && !g_proj_aa) proj_aa();   /* next leg after a stop */
         int now_active = want;
         if (!want && active) {
             if (arrived_at && tnow - arrived_at < 15) {
-                sym_t f = map_maneuver(12, 1, 0, 0);
+                /* hold the destination flag at 0 m for 15 s (or until the next leg starts) */
+                sym_t f = map_maneuver(12, lht, 0, 0);
                 if (tnow != last_sym) { send_symbol(&f, 0, 1, 0); last_sym = tnow; }
                 now_active = 1;
-            } else if (!arrived_at && tnow - inactive_since < 10) {
-                now_active = 1;            /* brief drop-outs (rerouting): keep the last arrow */
+            } else if (arrived_at) {
+                send_route_ended_native();               /* as Ford nav does when the route ends */
+                now_active = 0;
+            } else if (raw_off_since && tnow - raw_off_since < 10) {
+                now_active = 1;                          /* brief drop-outs (rerouting): keep the last arrow */
             }
         }
         if (now_active != active) {
             logf_("guidance state=%d -> %s", state, now_active ? "ACTIVE" : "INACTIVE");
-            send_status(now_active); active = now_active; last_idx = -1; last_road[0] = 0;
-            last_cur[0] = 0; last_dst[0] = 0;
-            if (active) { trip_start = tnow; trip_dist0 = geti(&g, "DistanceRemaining", -1); arrival_sent = 0; }
+            if (now_active && apple_stop > trip_start)  /* Apple's guidance stopped since the last trip */
+                route_changed_at("new trip", apple_stop);
+            send_status(now_active); active = now_active;
+            cur_idx = -2; road_sent = 0; nc_logged = 0; last_road[0] = 0;
+            /* (last_arrive is kept while inactive: it holds the arrival until 80 m away) */
+            if (active) { trip_start = tnow; trip_dist0 = geti(&g, "DistanceRemaining", -1); arrival_sent = 0; last_arrive = 0; }
         }
         if (active && want) {
-            const char *lst = obj_get(&g, "RouteGuidanceManeuverCurrentList");
-            int idx = -1;
-            if (lst) { const char *p = strchr(lst, '['); if (p) idx = atoi(p + 1); }
-            man_t m; memset(&m, 0, sizeof m);
-            pthread_mutex_lock(&g_mu); if (idx >= 0 && idx < MAXMAN) m = g_man[idx]; pthread_mutex_unlock(&g_mu);
-            if (m.valid) {
-                if (idx != last_idx || strcmp(m.road, last_road)) {
-                    send_road(m.road); snprintf(last_road, sizeof last_road, "%s", m.road); last_idx = idx;
+            int idx = current_index(&g);
+            if (idx != cur_idx) {                        /* next maneuver: small arrow, fresh name */
+                cur_idx = idx; g_approach = 0; road_sent = 0; nc_logged = 0; last_arrive = 0;
+            }
+            man_t m;
+            time_t now = time(NULL);
+            if (man_lookup(idx, &m)) {
+                if (!road_sent || strcmp(m.road, last_road)) {
+                    send_road(m.road); snprintf(last_road, sizeof last_road, "%s", m.road);
+                    road_sent = 1; last_txt = now;
                 }
                 uint64_t d = (uint64_t)geti(&g, "DistanceToNextManeuver", 0);
+                /* speed: how fast the distance to the turn falls, measured between two of Apple's
+                 * distance updates at least 2 s apart (sub-second clock); decays when standing still */
+                {
+                    double tn = now_s();
+                    if (idx != sp_idx || d > sp_d) { sp_idx = idx; sp_d = d; sp_t = tn; }
+                    else if (d < sp_d && tn - sp_t >= 2.0) {
+                        double v = (double)(sp_d - d) / (tn - sp_t);
+                        if (v < 60) g_speed = g_speed ? 0.6 * g_speed + 0.4 * v : v;
+                        sp_d = d; sp_t = tn;
+                    } else if (d == sp_d && tn - sp_t >= 5.0) {
+                        g_speed *= 0.6; sp_t = tn;
+                    }
+                }
                 const char *ds = obj_get(&g, "DistanceToNextManeuverDisplayStr");
                 int gu = apple_units_to_google(geti(&g, "DistanceToNextManeuverDisplayUnits", 2));
-                double disp = ds ? atof(ds) : (double)d;
-                time_t now = time(NULL);
+                double disp = ds ? getdisp(ds) : (double)d;
+                lht = (m.side == 1);
                 if (now != last_sym) {
-                    sym_t s = map_maneuver(m.type, m.side == 1, m.angle, m.have_angle);
+                    sym_t s = map_maneuver(m.type, lht, m.angle, m.have_angle);
                     send_symbol(&s, d, gu, disp); last_sym = now;
                 }
-                int refresh = now - last_txt >= 4;   /* Ford nav resends the next street every 4 s */
-                (void)last_cur; (void)last_dst;
-                if (refresh) { send_road(m.road); last_txt = now; }
-                if (now != last_dsec) {
-                    send_dist_to_dest((uint32_t)geti(&g, "TimeRemainingToDestination", 0),
-                                      (uint64_t)geti(&g, "DistanceRemaining", 0));
-                    last_dsec = now;
-                }
-                g_last_type_arrive = (m.type == 10 || m.type == 12 || m.type == 24 || m.type == 25 || m.type == 27);
-            } else if (idx != last_idx) {
-                logf_("current maneuver %d not cached yet", idx); last_idx = idx;
+                if (now - last_txt >= 4) { send_road(m.road); last_txt = now; }   /* Ford resends every 4 s */
+                last_arrive = is_arrive_type(m.type);
+            } else if (!nc_logged) {
+                logf_("current maneuver %d not known yet", idx); nc_logged = 1;
+            }
+            if (now != last_dsec) {                      /* distance/time to destination, every second */
+                send_dist_to_dest((uint32_t)geti(&g, "TimeRemainingToDestination", 0),
+                                  (uint64_t)geti(&g, "DistanceRemaining", 0));
+                last_dsec = now;
             }
         }
         usleep(250000);
@@ -393,9 +613,10 @@ static void run_live(int secs) {
 }
 
 int main(int argc, char **argv) {
-    if (argc < 2) { fprintf(stderr, "usage: %s <logfile> [--demo N] [--run N]\n", argv[0]); return 1; }
+    if (argc < 2) { fprintf(stderr, "usage: %s <logfile|-> [--demo N] [--run N]\n", argv[0]); return 1; }
     if (strcmp(argv[1], "-")) { g_log = fopen(argv[1], "a"); g_logpath = argv[1]; }
-    logf_("cpnav start (CarPlay cluster bridge 1.0)");
+    { const char *e = getenv("CPNAV_ARRIVE_AA"); g_arrive_aa = e && *e == '1'; }
+    logf_("cpnav start (CarPlay cluster bridge " CPNAV_VERSION ")");
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "--demo") && i + 1 < argc) run_demo(atoi(argv[++i]));
         else if (!strcmp(argv[i], "--run") && i + 1 < argc) run_live(atoi(argv[++i]));

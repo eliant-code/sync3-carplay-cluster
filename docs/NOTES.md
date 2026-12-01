@@ -77,7 +77,7 @@ binutils from Ubuntu source pkg building in ~/work/tc/src/binutils-2.42/objdir -
   1 mi, 3 yd, 4 ft guessed), roundabout angle direction, whether GAL session is open (if GalNavDataSink's session null -> nothing),
   cluster-side gating (projection mode CarPlay vs AA).
 
-## 2026-11-24: bridge v2 WORKS (wagon, digital cluster)
+## 2026-11-24: bridge v2 WORKS (ST-Line, digital cluster)
 - Demo: user saw right, left, slight R, slight L, sharp R ("down right"), sharp L, U-turn (right, LHT ok),
   keep L (slight-left style), keep R, roundabout, 100 m countdown. Ramp/arrive not reported (missed?).
 - Live drive (Apple Maps): types seen 11,1,2,47,4,49,13,29; angles: left = negative (65446=-90),
@@ -93,7 +93,7 @@ binutils from Ubuntu source pkg building in ~/work/tc/src/binutils-2.42/objdir -
   if this+0x834 in {1,3,7} or this+0x804==1. MM_GalService never sends 0x5008.
 - Native nav (Cluster_ProxyServerHandleNavManagerResponse) uses the SAME next-street fn 0x128710; symbol uses 0x11df10.
 - v3 stick: road-name demo phases A(next only) B(+current) C(+dest), live sends current street/dest + 5 s refresh.
-## v3 result (wagon): A, B no text. C: "NEXT C as goal appearing every few seconds". Live: next street shown as goal, flashing every ~5 s (dest sent every 5 s).
+## v3 result (ST-Line): A, B no text. C: "NEXT C as goal appearing every few seconds". Live: next street shown as goal, flashing every ~5 s (dest sent every 5 s).
 - 0x5007 struct (msg+8): name[256], u32 dist m @+0x100 (->km*10), u32 secs @+0x104 (->min). v3 sent 0/0 -> likely "arrived/goal" flash.
 - v4: dest with real DistanceRemaining/TimeRemainingToDestination, sent on change + every 30 s; demo sends dest once (12.5 km, 15 min).
 ## v4 result: part1 no text (dest sent once at start). Live: text pops up ~every 30 s (dest msg) and on street change; dist steps OK;
@@ -105,7 +105,7 @@ binutils from Ubuntu source pkg building in ~/work/tc/src/binutils-2.42/objdir -
 - logmask writes 0xff via /proc/<pid>/as; saves/restores original. Output method byte0=2 -> lines appear in slog as "Missing paslog: .../<zone>/VS_CLUSTER_PROXY/<func>/<line>/=msg".
 - slog buffer only ~6 min -> sloginfo -w to stick (fallback 30 s dumps).
 - Sequence: demo v5 (60 s) -> Ford nav 6 min -> CarPlay bridge 6 min. Includes v5 so separate v5 run not needed.
-## v5 result (wagon): demo: no names; flag at 0 held. Live: street name pops up "as goal with 0" every few s (= every 0x5008, sent each 5 s;
+## v5 result (ST-Line): demo: no names; flag at 0 held. Live: street name pops up "as goal with 0" every few s (= every 0x5008, sent each 5 s;
   v4 had it every 30 s = 0x5007). 0x500A alone never displays. Apple never reached state 2 (stopped 21 m short in a car park), arrival = flag at 0.
   Apple maneuver road names often empty. Hypothesis: 0x5007/0x5008 frames build a goal-style screen (icon/dist fields 0).
 - record2 stick: logging on, Ford nav 6 min drive, then parked v3 demo (A next / B +current / C +dest) ~7.5 min.
@@ -124,9 +124,9 @@ binutils from Ubuntu source pkg building in ~/work/tc/src/binutils-2.42/objdir -
 - Ford CurrStreet always "" (embedded nav keeps sending every 4 s even without route). Our non-empty 0x5008 -> popups.
 - NextStreet resent every 4 s.
 - v6: unit 4 <400 m; no 0x5008; 0x5007 only at arrival (also arrival = final maneuver & <=30 m); native 0x500f every s; road fallback ManeuverDescription.
-## 2026-11-27 v6 WORKS (wagon): TEST ST popup then centre view with name; real drive perfect; multi-stop: goal then next leg.
+## 2026-11-27 v6 WORKS (ST-Line): TEST ST popup then centre view with name; real drive perfect; multi-stop: goal then next leg.
 - native 0x500f accepted (rc=0, 1512 DistTimetoDest log lines). Folder record_2 in ~/work/r6.
-- Next: permanent FMods mod (boot autostart + persistent guidance cfg) + uninstall stick, hatch test, private GitHub repo (eliant-code).
+- Next: permanent FMods mod (boot autostart + persistent guidance cfg) + uninstall stick, Titanium (hybrid cluster) test, private GitHub repo (eliant-code).
 ## Permanent mod planning (2026-11-27)
 - Intermediate stop showed goal 0.0 m + chequered flag (type 12 at 0 m), then next leg on "next stop". OK.
 - /tmp/iap2_device.cfg = generated from /fs/mp/etc/mm/iap2_device_static.cfg (+[accessory], applaunch enable=no, extra eap protocols, [vehicle]). Generator unknown.
@@ -145,4 +145,40 @@ binutils from Ubuntu source pkg building in ~/work/tc/src/binutils-2.42/objdir -
   (disabled flag /fs/rwdata/fmods/mods/carplay_cluster/disabled; fallback patch of /tmp cfg; run --run 0; 5 restarts; log /tmp/carplay_cluster.log)
 - template /fs/mp/etc/mm/iap2_device_static.cfg gets marked block; backup in /fs/rwdata/fmods/mods/carplay_cluster/. installed_mods entry CARPLAY_CLUSTER.
 - Open: does template block reach /tmp/iap2_device.cfg (generator)? If not, guidance only after replug when phone connected at boot.
-## 2026-11-27 INSTALLED on wagon after FMods Tools 3.4 update. Works with iPhone plugged before and after start (template block reaches /tmp cfg). Removed DEV splash line.
+## 2026-11-27 INSTALLED on the ST-Line after FMods Tools 3.4 update. Works with iPhone plugged before and after start (template block reaches /tmp cfg). Removed DEV splash line.
+
+## v1.1 (2026-11-28/29): hybrid cluster (Titanium), close-up timing, stale names, arrival
+- Hybrid cluster showed only "Apple CarPlay": it follows the projection-navigation status (cmd 0x4005 from
+  ProjectionManager to VS_CLUSTER_PROXY, 16 bytes {u32 DeviceType, u8 active@4, u8 b5, u8 b6, pad, u64 Supported@8}).
+  CarPlay = {0,1,1,0, 0x2000}; Android Auto = {1,1,1,0, 0x0e3fa070}. With the AA status it shows the arrows.
+- SYNC's own status: MM_ProjectionService (EXEC, size 610796, POSIX cksum 1049643778) CClusterInfo::SendNaviStatus
+  stores each status at gClusterInfo(0x198620)+0x848 and then McSends it. The bridge reads it read-only via
+  /proc/<pid>/as, uses the fix only after it has seen a valid CarPlay status there, and restores what SYNC last sent.
+  A guessed status left behind once survived until a full SYNC restart, hence: never send a home-made one.
+- Phone unplugged mid-guidance: ProjectionState[2]; the guidance PPS stops; the bridge ends guidance after 10 s and
+  restores SYNC's current (disconnected) status, read at that moment.
+- Close-up view: Ford switches ~30 s before the turn (400 m in town, ~700 m on faster roads) -> unit code 4 when
+  distance < clamp(speed*30, 400, 1000), speed estimated from the falling distance, latched per maneuver.
+- Stale street name (a previous trip's name shown for a turn): maneuver numbers are reused across routes. Cached
+  maneuvers older than the last route change are ignored: during a trip, change of destination / maneuver count /
+  state 3 or 5 (keep the last 5 s); new trip: anything from before Apple's guidance last stopped.
+- Apple renumbers maneuvers from 0 on every reroute and sends ~5 ahead (more as you go); index can exceed 64 on long
+  routes (cache is a ring keyed by index). JunctionElementExitAngle is published unsigned 16-bit (65446 = -90).
+- Arrival: Ford's own arrival screen (chequered flag, no distance) not reproduced. Proxy-level sequence matches Ford
+  (DistTimetoDest, DestInfo, native route status 0) and it doesn't appear even with the iPhone unplugged
+  (cluster in embedded-nav mode, navActive 1). Remaining difference: Ford sends arrows/next street/DestInfo on its own
+  channel (0x5002), the bridge on the Android Auto channel. Open. The bridge shows the destination flag at 0 m for 15 s.
+- Start-up: FMods' launcher runs mods ~1 min after SYNC boots; guidance started before that misses its first turns.
+
+## v1.1.2 (2026-12-01): review fixes
+- PPS parsing used strtok from two threads (not thread-safe): rare lost/garbled maneuvers. Own line splitter now.
+- Negative exit angles (unsigned 16-bit) gave roundabout-exit arrows 16 degrees off for left exits.
+- Empty RouteGuidanceManeuverCurrentList was read as maneuver 0; maneuvers >= 64 were ignored.
+- A maneuver that arrived late could start in the close-up view; decimal-comma display strings ("1,3") read as 1.
+- Speed for the close-up view was measured with whole-second timestamps (same speed read as 17-25 m/s); now a
+  sub-second clock between Apple distance updates >= 2 s apart (simulated 54 km/h: switch at 445 m, twice).
+- Restore read SYNC's status from the first trip (wrong after an unplug); native path disabled itself for good on
+  one failure (now pauses 60 s); GPS jitter around 30 m could restart guidance after arrival (now 30 m / 80 m).
+- Installer/uninstaller: verify every step and show the error screen; backup always clean; uninstall removes exactly
+  the mod's block (falls back to the backup), keeps the backup unless the template is clean; start-up script refuses
+  to start a second copy.
