@@ -35,7 +35,7 @@ This mod connects those parts. It turns route guidance on, then passes the direc
 
 ## Requirements
 
-- SYNC 3.4, jailbroken with **FMods** (Jailbreak + FMods USB Installer), and **FMods Tools 3.0 or newer** (3.4 recommended). The mod uses the Tools' start-up launcher.
+- SYNC 3.4, jailbroken with **FMods** (Jailbreak + FMods USB Installer), and **FMods Tools 3.2 or newer** (3.4 recommended). The mod uses the Tools' start-up launcher, which arrived in Tools 3.0 (3.0 and 3.1 were internal releases, so 3.2 is the first public one), and Tools 3.2's installer screen program, which displays the mod's own install screens. With older Tools the installer stops and says so.
 - A car with factory navigation, or a cluster configured for turn-by-turn display. Cars without factory navigation are untested; they may need cluster or APIM configuration changes in FORScan.
 - An iPhone on wired CarPlay, or through an aftermarket wireless CarPlay dongle. Dongles are untested so far: they'll work only if the dongle passes CarPlay's route guidance through to SYNC. Reports welcome.
 - Metric units are tested; miles/feet are untested.
@@ -46,7 +46,9 @@ This mod connects those parts. It turns route guidance on, then passes the direc
 2. With the engine off, plug in the stick, then start the car.
 3. Wait for the install screen to say it's finished, then remove the stick. SYNC restarts.
 
-The iPhone can be connected before or after SYNC starts. To upgrade, install the new version over the old one; there's no need to uninstall first. The install stick keeps a log, `install_log.txt`, including this SYNC's software details.
+The iPhone can be connected before or after SYNC starts. To upgrade, install the new version over the old one; there's no need to uninstall first.
+
+**After a SYNC software update:** reinstall FMods Tools first (FMods requires this after any SYNC update or downgrade), then reinstall this mod, because an update replaces the files the mod changes. The install stick keeps a log, `install_log.txt`, including this SYNC's software details.
 
 ## Uninstall
 
