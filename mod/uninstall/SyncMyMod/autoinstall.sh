@@ -2,7 +2,7 @@
 # CarPlay Cluster Directions (by EliAnt) - UNINSTALLER (removes any version). Puts everything back as it was.
 MODNAME="CARPLAY_CLUSTER"
 FANCYNAME="CarPlay Cluster Directions (uninstall)"
-VERSION="1.1.2"
+VERSION="1.1.3"
 AUTHOR="EliAnt"
 PATH=/fs/rwdata/dev:$PATH
 SELF_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd)

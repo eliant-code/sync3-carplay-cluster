@@ -1,10 +1,10 @@
 #!/bin/sh
-# CarPlay Cluster Directions v1.1.2 - FMods mod by EliAnt (installs fresh, or upgrades an earlier version in place)
+# CarPlay Cluster Directions v1.1.3 - FMods mod by EliAnt (installs fresh, or upgrades an earlier version in place)
 # Shows CarPlay turn-by-turn directions (Apple Maps, Google Maps) in the SYNC 3.4 instrument cluster.
 # Requires FMods Tools 3.4 or newer (the version it was tested with).
 MODNAME="CARPLAY_CLUSTER"
 FANCYNAME="CarPlay Cluster Directions"
-VERSION="1.1.2"
+VERSION="1.1.3"
 AUTHOR="EliAnt"
 PATH=/fs/rwdata/dev:$PATH
 SELF_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
@@ -44,8 +44,10 @@ done
 
 # FMods Tools records its version in mods_tools.txt (FMODS_TOOLS_x.y; very old versions MODS_TOOLS_x.y).
 # 3.0+ provides the boot launcher (/fs/mp/scripts/launch/launch_fmodslauncher.sh).
-LINE=$(grep "MODS_TOOLS" /fs/rwdata/dev/mods_tools.txt 2>/dev/null | head -1)
-log "mods_tools.txt: [$LINE]; launcher: $(ls /fs/mp/scripts/launch/launch_fmodslauncher.sh 2>&1)"
+# If the file ever holds more than one version line, the last one is the most recent.
+TOOLSFILE=/fs/rwdata/dev/mods_tools.txt
+LINE=$(awk '/MODS_TOOLS/ { l = $0 } END { print l }' "$TOOLSFILE" 2>/dev/null)
+log "mods_tools.txt: [$(awk '/MODS_TOOLS/ { printf "%s%s", s, $0; s = " | " }' "$TOOLSFILE" 2>/dev/null)], using [$LINE]; launcher: $(ls /fs/mp/scripts/launch/launch_fmodslauncher.sh 2>&1)"
 # Tested with FMods Tools 3.4 (it writes FMODS_TOOLS_3.4); require 3.4 or newer.
 TV=$(echo "$LINE" | sed 's/.*_//')
 TOOLS_OK=$(echo "$TV" | awk -F. '{ if (($1+0) > 3 || (($1+0) == 3 && ($2+0) >= 4)) print 1; else print 0 }')
@@ -70,9 +72,14 @@ output "DEV ${FANCYNAME} v${VERSION}" 2   # the author credit is part of the scr
 progress 10
 output "Saving a backup of the original iPhone settings template..." 1
 mkdir -p "$DATA"
-# The backup must not contain this mod's block (e.g. when upgrading), so strip it.
-if [ ! -f "$DATA/iap2_device_static.cfg.orig" ]; then
-  strip_block "$TEMPLATE" > "$DATA/iap2_device_static.cfg.orig" || fail "Could not save the backup"
+# The backup is the template as it is just before this mod's block goes in. Take it afresh
+# whenever the template has no block (first install, or after a SYNC update replaced the
+# template), so it always matches this SYNC version. When upgrading, the template already has
+# the block: keep the backup taken before it, or if there is none, save the template without it.
+BAK="$DATA/iap2_device_static.cfg.orig"
+if ! grep -q "BEGIN CARPLAY_CLUSTER" "$TEMPLATE" || [ ! -f "$BAK" ]; then
+  strip_block "$TEMPLATE" > "$BAK.new" && [ -s "$BAK.new" ] && mv -f "$BAK.new" "$BAK" || fail "Could not save the backup"
+  log "backup saved: $(ls -l "$BAK" 2>&1)"
 fi
 rm -f "$DATA/disabled"
 

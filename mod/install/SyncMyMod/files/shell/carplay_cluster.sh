@@ -7,10 +7,16 @@ BIN=/fs/mp/apps/carplay_cluster/cpnav
 LOG=/tmp/carplay_cluster.log
 export LD_LIBRARY_PATH=/apps/lib:/fs/mp/apps/usr/lib:/fs/mp/usr/lib:$LD_LIBRARY_PATH
 
-# Only one copy may run (two would send the cluster everything twice).
-if pidin ar | awk '/apps\/carplay_cluster\/cpnav/ && !/awk/ {f=1} END {exit !f}'; then
+# Only one copy may run (two would send the cluster everything twice). mkdir is atomic, so of
+# two copies started together only one gets the lock; /tmp is cleared by every SYNC restart.
+LOCK=/tmp/carplay_cluster.lock
+if ! mkdir "$LOCK" 2>/dev/null; then
   echo "[boot] $(date) - already running, not starting a second copy" >> "$LOG"
   exit 0
+fi
+if pidin ar | awk '/apps\/carplay_cluster\/cpnav/ && !/awk/ {f=1} END {exit !f}'; then
+  echo "[boot] $(date) - bridge already running, not starting a second copy" >> "$LOG"
+  rmdir "$LOCK"; exit 0
 fi
 echo "[boot] $(date)" >> "$LOG"
 
@@ -50,3 +56,5 @@ while [ $n -lt 5 ]; do
   n=$((n+1)); echo "[boot] bridge stopped, restart $n" >> "$LOG"
   sleep 15
 done
+echo "[boot] bridge stopped $n times, giving up until the next SYNC restart" >> "$LOG"
+rmdir "$LOCK"

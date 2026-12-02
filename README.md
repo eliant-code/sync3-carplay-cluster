@@ -54,7 +54,7 @@ The iPhone can be connected before or after SYNC starts. To upgrade, install the
 
 Do the same with `mod/uninstall/`. It removes the bridge program and the start-up script, removes exactly the block the mod added to the iPhone settings template (or restores the backup taken at install if that block was damaged), and removes the `CARPLAY_CLUSTER` entry from the installed-mods list. Keep an uninstall stick handy.
 
-To pause the mod without uninstalling it, create the file `/fs/rwdata/fmods/mods/carplay_cluster/disabled`.
+To pause the mod without uninstalling it, create the file `/fs/rwdata/fmods/mods/carplay_cluster/disabled`. Installing the mod again removes that file, which switches the mod back on.
 
 ## Known behaviour
 

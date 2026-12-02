@@ -20,8 +20,10 @@ static int rwb(int fd, int wr, uint8_t *b) {
     if (lseek(fd, METH_ADDR, SEEK_SET) != METH_ADDR) return -1;
     return (wr ? write(fd, b, 1) : read(fd, b, 1)) == 1 ? 0 : -1;
 }
-static void dump(const char *t, uint8_t *b) {
-    printf("%s:", t); for (int i = 0; i < MASK_LEN; i += 4) printf(" %08x", *(uint32_t *)(b + i)); printf("\n");
+static void dump(const char *t, const uint8_t *b) {
+    printf("%s:", t);
+    for (int i = 0; i < MASK_LEN; i += 4) { uint32_t w; memcpy(&w, b + i, 4); printf(" %08x", w); }
+    printf("\n");
 }
 int main(int argc, char **argv) {
     if (argc < 3) { fprintf(stderr, "usage\n"); return 2; }
@@ -47,7 +49,7 @@ int main(int argc, char **argv) {
         if (rwb(fd, 1, &m2)) { perror("write method"); return 1; }
     } else if (!strcmp(argv[2], "restore")) {
         uint8_t old[MASK_LEN + 1]; FILE *f = fopen(argv[3], "rb");
-        if (!f || fread(old, 1, MASK_LEN + 1, f) != MASK_LEN + 1) { fprintf(stderr, "no save file\n"); return 1; }
+        if (!f || fread(old, 1, MASK_LEN + 1, f) != MASK_LEN + 1) { if (f) fclose(f); fprintf(stderr, "no save file\n"); return 1; }
         fclose(f);
         if (rw(fd, 1, old)) { perror("write"); return 1; }
         if (rwb(fd, 1, old + MASK_LEN)) { perror("write method"); return 1; }
