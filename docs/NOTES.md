@@ -182,3 +182,17 @@ binutils from Ubuntu source pkg building in ~/work/tc/src/binutils-2.42/objdir -
 - Installer/uninstaller: verify every step and show the error screen; backup always clean; uninstall removes exactly
   the mod's block (falls back to the backup), keeps the backup unless the template is clean; start-up script refuses
   to start a second copy.
+
+## v1.1.3 (2026-12-02): review fixes
+- Multi-stop: a next leg that started while the destination flag was held (within 15 s of arriving) never went
+  inactive, so its arrival sent no DistTimetoDest 0 / DestInfo (cluster stayed on the last distance). Such a leg
+  now starts like a new trip, without INACTIVE/ACTIVE (no hybrid-status flicker). Reproduced and checked on a host
+  build with a recording stub and simulated PPS.
+- Maneuver reader: a deleted guidance_maneuver object ("-@...", e.g. iPhone unplugged, if mm-ipod deletes it) now
+  makes it reopen the object instead of waiting on a dead handle; reads with no changes no longer re-date the last
+  maneuver (that let a stale street get past the route-change cut-off). Logs "maneuver object deleted".
+- Installer: the template backup is taken afresh whenever the template has no mod block (e.g. after a SYNC update),
+  via a .new file.
+- Demo: close-up reset at the destination part no longer depends on hitting second 30 exactly.
+- Left out: a start-up lock against two copies starting together, and reading the last line of mods_tools.txt;
+  neither can happen on the car (FMods' launcher runs once per boot; Tools 3.4 writes that file as one line).

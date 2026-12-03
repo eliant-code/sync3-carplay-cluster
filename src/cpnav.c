@@ -27,7 +27,7 @@
 #include <time.h>
 #include <pthread.h>
 
-#define CPNAV_VERSION "1.1.2"
+#define CPNAV_VERSION "1.1.3"
 
 /* Ford message-queue API (plain C exports of libNS_FrameworkUnified.so) */
 extern void *McOpenSender(const char *name);
@@ -334,20 +334,25 @@ static void obj_del(obj_t *o, const char *k) {
     for (int i = 0; i < o->n; i++) if (!strcmp(o->kv[i].k, k)) { o->kv[i] = o->kv[--o->n]; return; }
 }
 /* Apply PPS text ("@obj\nkey:enc:value\n-key\n...") onto o. Both threads call this, so it
- * splits lines itself (strtok keeps hidden state and isn't safe across threads). */
-static void obj_apply(obj_t *o, char *txt) {
+ * splits lines itself (strtok keeps hidden state and isn't safe across threads).
+ * Returns the number of attributes set or deleted, or -1 if the text says the whole object
+ * was deleted ("-@obj", sent to delta readers). */
+static int obj_apply(obj_t *o, char *txt) {
+    int changes = 0;
     char *line = txt;
     while (line && *line) {
         char *nl = strchr(line, '\n');
         if (nl) *nl = 0;
-        if (line[0] == '-') obj_del(o, line + 1);
+        if (line[0] == '-' && line[1] == '@') return -1;
+        if (line[0] == '-') { obj_del(o, line + 1); changes++; }
         else if (line[0] != '@' && line[0] != '[' && line[0] != 0) {
             char *c1 = strchr(line, ':');
             char *c2 = c1 ? strchr(c1 + 1, ':') : NULL;
-            if (c2) { *c1 = 0; obj_set(o, line, c2 + 1); }
+            if (c2) { *c1 = 0; obj_set(o, line, c2 + 1); changes++; }
         }
         line = nl ? nl + 1 : NULL;
     }
+    return changes;
 }
 static int read_obj(const char *path, obj_t *o) {
     int fd = open(path, O_RDONLY); if (fd < 0) return -1;
@@ -413,7 +418,14 @@ static void *man_thread(void *arg) {
         for (;;) {
             int n = read(fd, buf, sizeof buf - 1);
             if (n <= 0) break;
-            buf[n] = 0; obj_apply(&cur, buf);
+            buf[n] = 0;
+            int ch = obj_apply(&cur, buf);
+            /* the iPhone driver deleted the object (e.g. iPhone unplugged): this handle would
+             * never see the new one, so open it again once it's back */
+            if (ch < 0) { logf_("maneuver object deleted: waiting for it to come back"); break; }
+            /* nothing changed: don't re-date the last maneuver (it would get past the
+             * route-change cut-off as if it were new) */
+            if (ch == 0) continue;
             int idx = geti(&cur, "Index", -1);
             if (idx < 0) continue;
             man_t m; memset(&m, 0, sizeof m);
@@ -449,7 +461,7 @@ static void run_demo(int secs) {
     send_status(1);
     sym_t r = map_maneuver(2, 1, 90, 1), f = map_maneuver(12, 1, 0, 0);
     time_t start = time(NULL), end = start + secs, last_road = 0;
-    int arrived = 0;
+    int arrived = 0, part2 = 0;
     while (time(NULL) < end) {
         int el = (int)(time(NULL) - start);
         if (el < 30) {                                   /* 700 -> 0 m in 30 s */
@@ -459,7 +471,7 @@ static void run_demo(int secs) {
             if (time(NULL) - last_road >= 4) { send_road("TEST ST"); last_road = time(NULL); }
             send_dist_to_dest(300 - el, 1500 - el * 25);
         } else if (el < 45) {                            /* destination ahead 300 -> 0 m */
-            if (el == 30) g_approach = 0;
+            if (!part2) { g_approach = 0; part2 = 1; }  /* (a slow send can skip second 30) */
             int dist = 300 - (el - 30) * 20; if (dist < 0) dist = 0;
             dist -= dist % 50;
             send_symbol(&f, dist, 1, dist);
@@ -532,7 +544,18 @@ static void run_live(int secs) {
                 arrival_sent = 1;
             }
         }
-        if (want) arrived_at = 0;                        /* next leg, or driving on */
+        if (want && arrived_at) {                        /* next leg, or driving on */
+            arrived_at = 0;
+            if (active) {
+                /* it started while the destination flag was held, so the trip never went
+                 * inactive: start the leg here as a new trip would start, or its arrival would
+                 * send no destination details */
+                logf_("next leg (destination flag was held)");
+                if (apple_stop > trip_start) route_changed_at("next leg", apple_stop);
+                cur_idx = -2; road_sent = 0; nc_logged = 0; last_road[0] = 0;
+                trip_start = tnow; trip_dist0 = geti(&g, "DistanceRemaining", -1); arrival_sent = 0;
+            }
+        }
         if (active && want && !g_have_cp && tnow - g_cp_try >= 5) {
             /* the check at the start of the trip failed (e.g. the phone was still connecting) */
             g_cp_try = tnow;
