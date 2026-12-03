@@ -192,6 +192,7 @@ binutils from Ubuntu source pkg building in ~/work/tc/src/binutils-2.42/objdir -
   makes it reopen the object instead of waiting on a dead handle; reads with no changes no longer re-date the last
   maneuver (that let a stale street get past the route-change cut-off). Logs "maneuver object deleted".
 - Installer: the template backup is taken afresh whenever the template has no mod block (e.g. after a SYNC update),
-  via a .new file; FMods Tools version from the last MODS_TOOLS line, all lines logged.
-- Start-up script: mkdir lock in /tmp, so two copies started together can't both run the bridge.
+  via a .new file.
 - Demo: close-up reset at the destination part no longer depends on hitting second 30 exactly.
+- Left out: a start-up lock against two copies starting together, and reading the last line of mods_tools.txt;
+  neither can happen on the car (FMods' launcher runs once per boot; Tools 3.4 writes that file as one line).

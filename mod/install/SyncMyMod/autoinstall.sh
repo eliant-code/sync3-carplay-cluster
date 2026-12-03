@@ -44,10 +44,8 @@ done
 
 # FMods Tools records its version in mods_tools.txt (FMODS_TOOLS_x.y; very old versions MODS_TOOLS_x.y).
 # 3.0+ provides the boot launcher (/fs/mp/scripts/launch/launch_fmodslauncher.sh).
-# If the file ever holds more than one version line, the last one is the most recent.
-TOOLSFILE=/fs/rwdata/dev/mods_tools.txt
-LINE=$(awk '/MODS_TOOLS/ { l = $0 } END { print l }' "$TOOLSFILE" 2>/dev/null)
-log "mods_tools.txt: [$(awk '/MODS_TOOLS/ { printf "%s%s", s, $0; s = " | " }' "$TOOLSFILE" 2>/dev/null)], using [$LINE]; launcher: $(ls /fs/mp/scripts/launch/launch_fmodslauncher.sh 2>&1)"
+LINE=$(grep "MODS_TOOLS" /fs/rwdata/dev/mods_tools.txt 2>/dev/null | head -1)
+log "mods_tools.txt: [$LINE]; launcher: $(ls /fs/mp/scripts/launch/launch_fmodslauncher.sh 2>&1)"
 # Tested with FMods Tools 3.4 (it writes FMODS_TOOLS_3.4); require 3.4 or newer.
 TV=$(echo "$LINE" | sed 's/.*_//')
 TOOLS_OK=$(echo "$TV" | awk -F. '{ if (($1+0) > 3 || (($1+0) == 3 && ($2+0) >= 4)) print 1; else print 0 }')
