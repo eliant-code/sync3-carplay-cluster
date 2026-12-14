@@ -4,6 +4,9 @@
 
 Status: **beta**. Software-only: nothing on the car's hardware is added or changed.
 
+**Development branch.** The USB installer here still contains v1.1.3. See the
+[development record](docs/DEVELOPMENT.md) for the separate, unvalidated v1.1.4 work.
+
 ## Tested on real vehicles, not bench units
 
 Developed and tested by EliAnt on his own cars, in everyday driving with an iPhone over wired CarPlay:
@@ -21,7 +24,9 @@ Both run SYNC 3.4 with the FMods jailbreak and FMods Tools.
 | Google Maps | Works (Titanium) |
 | Waze | Not supported: other projects report that Waze doesn't send CarPlay route guidance |
 
-Other Fords with SYNC 3.4 are untested. Reports are welcome (see [Reporting a problem](#reporting-a-problem)).
+[JaNeinHub](https://github.com/eliant-code/sync3-carplay-cluster/issues/2) also tested **v1.1.3** on a 2018 European Fiesta Mk8 with a 16 GB non-navigation APIM, SYNC 3.4.21194, a retrofitted 12.3-inch digital cluster and FMods Tools 3.4 and 3.5. Wired CarPlay with Apple Maps and metric units showed turns, streets, close-ups, distance to destination, arrival and multiple stops after enabling turn-by-turn display in FORScan. This car had no HUD or hybrid cluster. See the limitations below.
+
+Other configurations remain unverified. Reports are welcome (see [Reporting a problem](#reporting-a-problem)).
 
 ## Why this was possible
 
@@ -36,7 +41,7 @@ This mod connects those parts. It turns route guidance on, then passes the direc
 ## Requirements
 
 - SYNC 3.4, jailbroken with **FMods** (Jailbreak + FMods USB Installer), and **FMods Tools 3.4 or newer**, the version it was tested with. The mod uses the Tools' start-up launcher and installer screen program. With older Tools the installer stops and says so, without changing anything.
-- A car with factory navigation, or a cluster configured for turn-by-turn display. Cars without factory navigation are untested; they may need cluster or APIM configuration changes in FORScan.
+- A car with factory navigation, or a cluster configured for turn-by-turn display. The non-navigation Fiesta needed the cluster setting enabled in FORScan. Other non-navigation configurations may need additional setup.
 - An iPhone on wired CarPlay, or through an aftermarket wireless CarPlay dongle. Dongles are untested so far: they'll work only if the dongle passes CarPlay's route guidance through to SYNC. Reports welcome.
 - Metric units are tested; miles/feet are untested.
 
@@ -58,7 +63,9 @@ To pause the mod without uninstalling it, create the file `/fs/rwdata/fmods/mods
 
 ## Known behaviour
 
-- **First minute after a cold start:** if SYNC has fully restarted (for example after the car has been off for a while) and you start a route within the first minute, the first turn or two may not show. From then on it works normally. FMods starts mods about a minute after SYNC boots.
+- **Incorrect turns on longer routes in v1.1.3.** [JaNeinHub reported](https://github.com/eliant-code/sync3-carplay-cluster/issues/3) that the arrow and street can refer to an earlier turn even when the distance is right. The iPhone driver on 21194 and 23188 drops digits starting at manoeuvre index 10. Use the CarPlay screen to verify directions.
+- **Roundabouts and delay.** On the Fiesta, v1.1.3 sometimes showed the street without a roundabout icon, and distance updates lagged CarPlay by about ¾ second.
+- **Cold starts.** If navigation starts before FMods launches the bridge, several initial turns can be missing. JaNeinHub saw only the fifth manoeuvre available. Reconnecting the phone while parked restored the guidance feed.
 - **Hybrid cluster:** the navigation sub-screen shows "Apple CarPlay" until a route starts. That's Ford's normal behaviour with CarPlay connected.
 - **Arrival:** the destination flag counts down to 0.0 m and stays for about 15 seconds, or until you start the next leg of a multi-stop trip. Ford's own arrival screen (a chequered flag with no distance) isn't reproduced yet.
 
@@ -143,11 +150,12 @@ Then build the bridge and the diagnostic tool:
 PATH=$PREFIX/bin:$PATH SYSROOT=/path/to/qnx_6.5_sysroot-master sh src/build.sh
 ```
 
-This produces `src/cpnav`, byte-identical to `mod/install/SyncMyMod/files/apps/cpnav`.
+This produces `src/cpnav` and `tools/logmask`. Development builds are separate from the v1.1.3 installer. Do not use the build-specific logmask tool on unverified firmware.
 
 ## Credits
 
 - Created by EliAnt.
+- JaNeinHub contributed Fiesta testing, driver analysis, roundabout and latency patches, and test resources (issues #2 and #3).
 - FMods jailbreak, FMods Tools and the installer screen program: Au{R}oN / A-TEAM ([fmods.net](https://fmods.net)).
 - The QNX GCC port: bigunclemax.
 

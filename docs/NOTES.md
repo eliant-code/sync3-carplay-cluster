@@ -196,3 +196,7 @@ binutils from Ubuntu source pkg building in ~/work/tc/src/binutils-2.42/objdir -
 - Demo: close-up reset at the destination part no longer depends on hitting second 30 exactly.
 - Left out: a start-up lock against two copies starting together, and reading the last line of mods_tools.txt;
   neither can happen on the car (FMods' launcher runs once per boot; Tools 3.4 writes that file as one line).
+
+## v1.1.4 development
+
+See [the development record](DEVELOPMENT.md) for the issue review, experiments, cross-build results, open limitations and vehicle trial. The installer remains v1.1.3.
