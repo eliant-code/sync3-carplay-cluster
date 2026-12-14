@@ -25,10 +25,15 @@ int main(void) {
         obj_set(&o, "ManeuverType", "30");
         obj_set(&o, "JunctionElementExitAngle", "65438");
         cache_maneuver(&o);
-        assert(man_lookup(i, &m) && m.angle == -98 && !man_lookup(i-MAXMAN, &m));
+        assert(man_lookup(i, 301, &m) && m.angle == -98 && !man_lookup(i-MAXMAN, 301, &m));
     }
+    obj_t stale = {0};
+    obj_set(&stale, "Index", "1"); obj_set(&stale, "ManeuverType", "2");
+    cache_maneuver(&stale);
+    assert(man_lookup(1, 5, &m) < 0);
+    assert(man_lookup(1, 301, &m) == 1);
     route_changed_at("test", snapshot());
-    assert(!man_lookup(299, &m));
+    assert(!man_lookup(299, 301, &m));
     floor = 0;
     for (int i = 0; i < 10; i++) {
         snprintf(list, sizeof list, "[%d]", i);

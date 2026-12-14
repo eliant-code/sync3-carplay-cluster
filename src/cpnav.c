@@ -473,10 +473,20 @@ static void route_changed_at(const char *why, uint64_t serial) {
     pthread_mutex_unlock(&g_mu);
     logf_("route changed (%s): older maneuver details dropped", why);
 }
-static int man_lookup(int idx, man_t *out) {
+/* A route count that conflicts with even one live cache entry cannot
+ * safely rule out longer prefixes. Don't let a stale count select turn 1. */
+static int man_lookup(int idx, int count, man_t *out) {
     int ok = 0;
     if (idx < 0) return 0;
     pthread_mutex_lock(&g_mu);
+    if (idx > 0 && idx < 10 && count > 0) {
+        for (int i = 0; i < MAXMAN; i++) {
+            if (g_man[i].serial > g_route_reset && g_man[i].idx >= count) {
+                pthread_mutex_unlock(&g_mu);
+                return -1;
+            }
+        }
+    }
     const man_t *e = &g_man[idx % MAXMAN];
     if (e->valid && e->idx == idx && e->serial > g_route_reset) { *out = *e; ok = 1; }
     pthread_mutex_unlock(&g_mu);
@@ -603,6 +613,7 @@ static void run_live(int secs) {
     time_t raw_off_since = 0;
     long trip_dist0 = -1; int arrival_sent = 0;
     static char last_dst_rc[160] = ""; int last_cnt = -1, last_state = -1;
+    int last_phase = -1;
     int sp_idx = -1; uint64_t sp_d = 0; double sp_t = 0;
     while (!end || time(NULL) < end) {
         proj_restore_due();
@@ -717,12 +728,18 @@ static void run_live(int secs) {
         if (!want) idx = -1;
         const char *list = obj_get(&g, "RouteGuidanceManeuverCurrentList");
         if (!list) list = "-";
+        int phase = geti(&g, "ManeuverState", -1);
+        if (want && phase != last_phase) {
+            logf_("maneuver state=%d list=%s distance=%d", phase, list, geti(&g, "DistanceToNextManeuver", -1));
+            last_phase = phase;
+        }
         if (want && strcmp(list, last_list)) {
             snprintf(last_list, sizeof last_list, "%s", list);
             nc_logged = 0;
         }
         man_t m;
-        int known = active && want && man_lookup(idx, &m);
+        int lookup = man_lookup(idx, index_attr(&g, "RouteGuidanceManeuverCount"), &m);
+        int known = lookup > 0;
         if (known && m.serial > previous) previous = m.serial;
         int hold = active && !want && arrived_at;
         if (!hold && (idx != cur_idx || (!known && visible))) {
@@ -795,7 +812,7 @@ static void run_live(int secs) {
                 } else last_arrive = is_arrive_type(m.type);
             } else if (!known && !nc_logged) {
                 logf_("guidance withheld: %s idx=%d list=%s count=%d minimum=%d",
-                      idx == AMBIGUOUS ? "ambiguous" : idx < 0 ? "invalid list" : "missing maneuver",
+                      lookup < 0 ? "inconsistent count" : idx == AMBIGUOUS ? "ambiguous" : idx < 0 ? "invalid list" : "missing maneuver",
                       idx, list, index_attr(&g, "RouteGuidanceManeuverCount"), minimum);
                 nc_logged = 1;
             }
