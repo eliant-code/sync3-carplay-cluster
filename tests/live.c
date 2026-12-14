@@ -190,6 +190,65 @@ static void legs(int n) {
     if (n == 4) { assert(dest == 2 && !remaining); route(1,1,"[0]",50,50,"Final"); }
     if (n == 151) assert(!on && ended == 1 && dest == 2);
 }
+static void views(void) {
+    const int directions[] = {0x60,0x40,0x20,0,0xe0,0xc0,0xa0};
+    on = 1;
+    for (int side = 0; side < 2; side++) {
+        for (int i = 0; i < 7; i++) {
+            sym_t s = map_maneuver(30,side,45*(i-3),1);
+            g_approach = 0;
+            for (int d = 400; d >= 350; d -= 50) {
+                assert(!send_symbol(&s,d,1,d,0));
+                assert(get32(sym+0x18) == 20 && sym[0x15] == directions[i]);
+                assert(sym[0x24] == side && sym[0x29] == (d == 400 ? 5 : 4));
+            }
+        }
+        assert(map_maneuver(6,side,0,0).dir == 0);
+        assert(map_maneuver(7,side,0,0).dir == (side ? 0xe0 : 0x20));
+        assert(map_maneuver(19,side,0,0).dir == (side ? 0xa0 : 0x60));
+        assert(map_maneuver(30,side,-179,1).dir == 0x60);
+        assert(map_maneuver(30,side,179,1).dir == 0xa0);
+        assert(map_maneuver(30,side,-180,1).dir == (side ? 0xa0 : 0x60));
+    }
+    sym_t s = map_maneuver(2,0,0,0);
+    assert(!send_symbol(&s,100,apple_units_to_google(4),300,0));
+    assert(sym[0x28] && sym[0x29] == 7 && sym[0x2a] == 60);
+    assert(!send_symbol(&s,100,apple_units_to_google(3),100,0));
+    assert(sym[0x28] && sym[0x29] == 7 && sym[0x2a] == 60);
+    assert(!send_symbol(&s,1500,apple_units_to_google(0),1.5,0));
+    assert(!sym[0x28] && sym[0x29] == 1 && sym[0x2a] == 15);
+    on = 0;
+}
+static void long_route(int n) {
+    char list[40], name[40];
+    if (n > 10 && n <= 150) {
+        snprintf(name, sizeof name, "Street %d", n-1);
+        assert(on && !strcmp(street,name));
+    }
+    if (n < 150) {
+        snprintf(name, sizeof name, "Street %d", n);
+        snprintf(list, sizeof list, "[%d,%d]", n, n+1);
+        turn(n,1+n%2,0,NULL,name);
+        route(1,151,list,700,100000-n*300,"Long");
+    }
+    if (n == 150) route(1,151,"[1]",120,400,"Long");
+    if (n == 151) assert(!on && !*street);
+}
+static void rapid(int n) {
+    if (!n) turn(0,2,1,NULL,"Fast");
+    route(1,3,"[0]",1000-n%700,100000-n,"X");
+}
+static void missing(int n) {
+    if (!n) { route(1,3,"[0]",500,900,"Y"); turn(0,2,0,NULL,"Zero"); }
+    if (n == 1) { assert(on); route(1,3,"[]",490,890,"Y"); }
+    if (n == 2) { assert(!on); route(1,3,"[1]",480,880,"Y"); }
+    if (n == 3) { assert(!on); turn(1,1,1,NULL,"One"); }
+    if (n == 4) { assert(on); route(1,3,"[0]",470,870,"Y"); }
+    if (n == 5) { assert(!on); turn(0,1,0,NULL,"New"); }
+    if (n == 6) { assert(on && !strcmp(street,"New")); route(1,3,"[0]",-1,860,"Y"); }
+    if (n == 7) { assert(!on); route(1,3,"[0]",450,850,"Y"); }
+    if (n == 8) assert(on && !strcmp(street,"New"));
+}
 static void constant(int n) {
     if (!n) { turn(0,2,1,NULL,"Steady"); route(1,3,"[0]",500,900,"X"); }
 }
@@ -197,13 +256,22 @@ int main(int argc, char **argv) {
     assert(argc == 2);
     unsetenv("CPNAV_PS_PID");
     g_logpath = argv[1]; g_log = fopen(g_logpath,"a"); assert(g_log);
+    views();
     run(ambiguity, 2);
     run(latency, 2);
     run(cold, 16);
     run(legs, 18);
+    run(missing, 2);
     run(constant, 3600);
     assert(poll_no == 36000 && symbols == 3600 && roads == 900 && dist == 3600);
     assert(ftell(g_log) < 100000);
+    run(long_route, 16);
+    long start = ftell(g_log);
+    run(rapid, 600);
+    assert(symbols == 6000 && dist == 600 && roads == 150);
+    long growth = ftell(g_log) - start;
+    assert(growth > 0 && growth < 120000);
+    printf("10 Hz for 600 s: %d symbols, %ld log bytes\n", symbols, growth);
     for (int i = 0; i < 40000; i++) logf_("rotation test %d ABCDEFGHIJKLMNOPQRSTUVWXYZ", i);
     assert(ftell(g_log) < 500000);
     fclose(g_log); g_log = NULL;
