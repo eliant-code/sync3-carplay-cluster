@@ -8,6 +8,8 @@ flags="-std=gnu99 -Wall -Wextra -Werror -pthread ${CFLAGS:-}"
 $cc $flags -Wno-unused-parameter tests/index.c src/stub/ns.c -o "$tmp/index"
 $cc $flags tests/live.c -o "$tmp/live"
 "$tmp/index"
+$cc $flags -Wno-unused-function tests/projection.c -o "$tmp/projection"
+"$tmp/projection"
 "$tmp/live" "$tmp/log"
 test -s "$tmp/log.1"
 test "$(wc -c < "$tmp/log.1")" -lt 501000

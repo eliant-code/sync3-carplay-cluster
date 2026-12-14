@@ -79,11 +79,11 @@ static int send_msg(const uint8_t *buf, const char *what) {
  * says CarPlay; with Android Auto's status it shows the arrows. So while guiding we send
  * Android Auto's status, and when guidance ends we put SYNC's own status back.
  * SYNC's own status is read (read-only) from MM_ProjectionService's memory: its
- * CClusterInfo object (gClusterInfo @0x198620) stores every status it sends at +0x848,
+ * CClusterInfo object (gClusterInfo) stores every status it sends at +0x848,
  * just before sending it (CClusterInfo::SendNaviStatus). We use the fix only after that
  * memory has once held a valid CarPlay status, and we always restore what SYNC last sent -
  * read at restore time, so a phone unplugged during guidance is restored correctly too. */
-#define PS_STATUS_ADDR (0x198620 + 0x848)
+#include "ps_layout.h"
 static int g_proj_aa = 0; static time_t g_proj_last = 0;
 static int g_arrive_aa = 0; static time_t g_restore_at = 0;   /* CPNAV_ARRIVE_AA=1: test option */
 static uint8_t g_cp_status[16]; static int g_have_cp = 0, g_cp_addr_ok = 0;
@@ -93,10 +93,18 @@ static int ps_read(uint8_t b[16]) {
     const char *pid = getenv("CPNAV_PS_PID");
     memset(b, 0, 16);
     if (!pid || !*pid) return -1;
+    static int checked = 0;
+    static uint32_t address;
+    if (!checked) {
+        address = ps_address();
+        checked = 1;
+        logf_("projection status address 0x%x (0 = unverified layout)", address);
+    }
+    if (!address) return -4;
     char path[64]; snprintf(path, sizeof path, "/proc/%s/as", pid);
     int fd = open(path, O_RDONLY);
     if (fd < 0) return -2;
-    int ok = lseek(fd, PS_STATUS_ADDR, SEEK_SET) == PS_STATUS_ADDR && read(fd, b, 16) == 16;
+    int ok = lseek(fd, (off_t)address, SEEK_SET) == (off_t)address && read(fd, b, 16) == 16;
     close(fd);
     return ok ? 0 : -3;
 }
@@ -121,31 +129,33 @@ static int check_carplay_status(void) {
     g_cp_quiet = 1;
     return 0;
 }
-static void send_status_4005(const uint8_t m[16], const char *what) {
+static int send_status_4005(const uint8_t m[16], const char *what) {
     void *h = McOpenSender("VS_CLUSTER_PROXY");
     int r = h ? McSend(h, "ProjectionManager", 0x4005, 16, m) : -1;
     if (h) McClose(h);
     if (r || strcmp(what, "android-auto") || !g_proj_aa) logf_("projection nav status -> %s rc=%d", what, r);
     g_proj_last = time(NULL);
+    return r;
 }
 static void proj_aa(void) {
     uint8_t m[16]; memset(m, 0, sizeof m);
     uint64_t sup = 0x0e3fa070ULL;
     put32(m, 1); m[4] = 1; m[5] = 1; memcpy(m + 8, &sup, 8);   /* Android Auto, active */
-    send_status_4005(m, "android-auto");
-    g_proj_aa = 1;
+    if (!send_status_4005(m, "android-auto")) g_proj_aa = 1;
 }
 static void proj_restore(void) {
     if (!g_proj_aa) return;
     uint8_t b[16];
+    int rc = -1;
     if (g_cp_addr_ok && ps_read(b) == 0) {
         char what[64];
         snprintf(what, sizeof what, "SYNC's current (type %u, active %u)", get32(b), b[4]);
-        send_status_4005(b, what);
+        rc = send_status_4005(b, what);
     } else if (g_cp_addr_ok) {
-        send_status_4005(g_cp_status, "SYNC's CarPlay (saved copy)");
+        rc = send_status_4005(g_cp_status, "SYNC's CarPlay (saved copy)");
     }
-    g_proj_aa = 0;
+    if (rc) g_restore_at = time(NULL) + 5;
+    else { g_proj_aa = 0; g_restore_at = 0; }
 }
 static void proj_restore_due(void) {
     if (g_restore_at && time(NULL) >= g_restore_at) { g_restore_at = 0; proj_restore(); }
@@ -158,7 +168,8 @@ static void proj_keepalive(void) {
 /* ---------- sending: Ford nav's own path ----------
  * cmd 0x5002 straight to the cluster program (attached on NS_ANY_SRC). Message 0x1a88 bytes:
  * u32 id at +0, payload at +8. Used for 0x500f (distance/time to destination) and 0x500b
- * (route status). It must never block the bridge: 2 s limit per send; after a failure it
+ * (route status). The 2 s alarm is best effort (a REPLY-blocked sender on an
+ * _NTO_CHF_UNBLOCK channel still needs the server). After a failure it
  * pauses for 60 s, and after 3 timeouts it stays off. */
 #define NAV_LEN 0x1a88
 static volatile sig_atomic_t g_alarm = 0;
@@ -678,7 +689,7 @@ static void run_live(int secs) {
             g_cp_try = tnow;
             if ((g_have_cp = check_carplay_status())) proj_aa();
         }
-        if (visible && want && g_have_cp && !g_proj_aa) proj_aa();   /* next leg after a stop */
+        if (visible && want && g_have_cp && !g_proj_aa && tnow - g_proj_last >= 5) proj_aa();   /* next leg after a stop */
         int now_active = want;
         if (!want && active) {
             if (arrived_at && tnow - arrived_at < 15) {
