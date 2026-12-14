@@ -16,6 +16,7 @@ OUT="$USB/status_$N"; mkdir -p "$OUT"
 popup() { echo "$1" > "$POPUP"; utserviceutility popup "$POPUP" >/dev/null 2>&1; }
 date > "$OUT/time.txt"
 cp /tmp/carplay_cluster.log "$OUT/installed_mod_log.txt" 2>"$OUT/errors.txt"
+[ ! -f /tmp/carplay_cluster.log.1 ] || cp /tmp/carplay_cluster.log.1 "$OUT/installed_mod_log.1.txt" 2>>"$OUT/errors.txt"
 cp /tmp/iap2_device.cfg "$OUT/iap2_device.cfg" 2>>"$OUT/errors.txt"
 grep -n "CARPLAY_CLUSTER" /fs/mp/etc/mm/iap2_device_static.cfg > "$OUT/template_check.txt" 2>&1
 ls -l /fs/mp/scripts/fmods/ /fs/mp/apps/carplay_cluster/ /fs/rwdata/fmods/mods/carplay_cluster/ > "$OUT/mod_files.txt" 2>&1
@@ -28,7 +29,7 @@ pidin ar > "$OUT/procs.txt" 2>&1
     echo "$p: size $(ls -l "$p" 2>/dev/null | awk '{print $5}') cksum $(cksum "$p" 2>&1 | awk '{print $1}')"
   done
   grep "MODS_TOOLS" /fs/rwdata/dev/mods_tools.txt 2>&1
-  grep -h "cpnav start" /tmp/carplay_cluster.log 2>/dev/null | tail -1; } > "$OUT/sync_details.txt" 2>&1
+  grep -h "cpnav start" /tmp/carplay_cluster.log.1 /tmp/carplay_cluster.log 2>/dev/null | tail -1; } > "$OUT/sync_details.txt" 2>&1
 sloginfo > "$OUT/sloginfo.txt" 2>&1
 sync
 popup "Status check DONE. You can remove the USB stick."

@@ -53,7 +53,13 @@ static void logf_(const char *fmt, ...) {
         fprintf(g_log, "[%02d:%02d:%02d] ", tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
         va_list ap; va_start(ap, fmt); vfprintf(g_log, fmt, ap); va_end(ap);
         fputc('\n', g_log); fflush(g_log);
-        if (g_logpath && ftell(g_log) > 1000000) g_log = freopen(g_logpath, "w", g_log);
+        if (g_logpath && ftell(g_log) >= 500000) {
+            char backup[512];
+            int n = snprintf(backup, sizeof backup, "%s.1", g_logpath);
+            /* Keep the old truncation fallback if rename isn't possible. */
+            if (n > 0 && (size_t)n < sizeof backup) rename(g_logpath, backup);
+            g_log = freopen(g_logpath, "w", g_log);
+        }
     }
     pthread_mutex_unlock(&g_logmu);
 }
@@ -64,7 +70,7 @@ static int send_msg(const uint8_t *buf, const char *what) {
     if (!h) { logf_("McOpenSender failed (%s)", what); return -1; }
     int r = McSend(h, "GalManager", CMD_GAL_NAV, MSG_LEN, buf);
     McClose(h);
-    logf_("sent %s type=0x%04x rc=%d", what, get32(buf), r);
+    if (r || get32(buf) != 0x5009) logf_("sent %s type=0x%04x rc=%d", what, get32(buf), r);
     return r;
 }
 
@@ -215,11 +221,11 @@ static int send_status(int active) {
     return rc;
 }
 
-static void send_road(const char *road) {
+static int send_road(const char *road) {
     uint8_t m[MSG_LEN]; memset(m, 0, sizeof m);
     put32(m, 0x500A);
     strncpy((char *)m + 8, road ? road : "", 255);
-    send_msg(m, "road");
+    return send_msg(m, "road");
 }
 
 /* 0x5007 destination info. Ford nav sends it once, on arrival: name at +8 (char[256]),
@@ -255,7 +261,7 @@ static uint64_t approach_dist(void) {
     if (d > 1000) d = 1000;
     return (uint64_t)d;
 }
-static void send_symbol(const sym_t *s, uint64_t dist_m, int gunit, double disp) {
+static int send_symbol(const sym_t *s, uint64_t dist_m, int gunit, double disp, int report) {
     proj_keepalive();
     uint8_t m[MSG_LEN]; memset(m, 0, sizeof m);
     put32(m, 0x5009);
@@ -276,10 +282,11 @@ static void send_symbol(const sym_t *s, uint64_t dist_m, int gunit, double disp)
         val = (uint16_t)(e3 / 5000);
     }
     m[0x28] = gunit > 3; m[0x29] = ucode; memcpy(m + 0x2a, &val, 2);
-    char what[96];
-    snprintf(what, sizeof what, "symbol code=%u dir=0x%02x side=%u dist=%llum unit=%d disp=%.1f",
-             s->code, s->dir, s->side, (unsigned long long)dist_m, gunit, disp);
-    send_msg(m, what);
+    int rc = send_msg(m, "symbol");
+    if (report || rc)
+        logf_("symbol t=%.3f code=%u dir=0x%02x side=%u dist=%llum unit=%d disp=%.3f view=%u rc=%d",
+              now_s(), s->code, s->dir, s->side, (unsigned long long)dist_m, gunit, disp, ucode, rc);
+    return rc;
 }
 
 /* ---------- Apple maneuver -> Ford symbol ---------- */
@@ -542,23 +549,23 @@ static void run_demo(int secs) {
         if (el < 30) {                                   /* 700 -> 0 m in 30 s */
             int dist = 700 - el * 25; if (dist < 0) dist = 0;
             dist -= dist % 50;
-            send_symbol(&r, dist, 1, dist);
+            send_symbol(&r, dist, 1, dist, 1);
             if (time(NULL) - last_road >= 4) { send_road("TEST ST"); last_road = time(NULL); }
             send_dist_to_dest(300 - el, 1500 - el * 25);
         } else if (el < 45) {                            /* destination ahead 300 -> 0 m */
             if (!part2) { g_approach = 0; part2 = 1; }  /* (a slow send can skip second 30) */
             int dist = 300 - (el - 30) * 20; if (dist < 0) dist = 0;
             dist -= dist % 50;
-            send_symbol(&f, dist, 1, dist);
+            send_symbol(&f, dist, 1, dist, 1);
             if (time(NULL) - last_road >= 4) { send_road("TEST DEST"); last_road = time(NULL); }
             send_dist_to_dest(45 - el, dist);
         } else if (!arrived) {
             send_dist_to_dest(0, 0);
             send_dest("TEST DEST", 1500, 60);
-            send_symbol(&f, 0, 1, 0);
+            send_symbol(&f, 0, 1, 0, 1);
             arrived = 1; logf_("demo arrived");
         } else {
-            send_symbol(&f, 0, 1, 0);                    /* hold the flag at 0 m, as on a real trip */
+            send_symbol(&f, 0, 1, 0, 0);                    /* hold the flag at 0 m, as on a real trip */
         }
         proj_restore_due();
         sleep(1);
@@ -575,11 +582,13 @@ static void run_live(int secs) {
     int active = 0, visible = 0, clearing = 0, minimum = 0;
     uint64_t previous = 0, stopped = 0;
     int cur_idx = -3, road_sent = 0, nc_logged = 0, lht = 1, last_arrive = 0, arrived_close = 0;
-    char last_road[160] = "";
+    char last_road[160] = "", last_list[160] = "";
     time_t last_sym = 0, last_txt = 0, last_dsec = 0, arrived_at = 0, trip_start = 0;
     uint64_t sent_d = (uint64_t)-1;
     double sent_disp = -1.0;
     int sent_gu = -1, sent_type = -1, sent_idx = -1;
+    int sent_side = -1, sent_angle = 0, sent_have = 0, retry = 0;
+    double last_sample = -1;
     time_t raw_off_since = 0;
     long trip_dist0 = -1; int arrival_sent = 0;
     static char last_dst_rc[160] = ""; int last_cnt = -1, last_state = -1;
@@ -587,8 +596,8 @@ static void run_live(int secs) {
     while (!end || time(NULL) < end) {
         proj_restore_due();
         static obj_t g; g.n = 0;
-        uint64_t before = snapshot();
         int ok = read_obj(PPS_GUID, &g) == 0;
+        uint64_t before = snapshot();
         int state = ok ? geti(&g, "RouteGuidanceState", 0) : 0;
         time_t tnow = time(NULL);
         const char *change = NULL;
@@ -642,7 +651,7 @@ static void run_live(int secs) {
         if (!near_end) arrived_close = 0;
         if (near_end) want = 0;
         if (active && ok && (state == 2 || near_end) && !arrived_at) {
-            arrived_at = tnow; arrived_close = near_end;
+            arrived_at = tnow; arrived_close = near_end; last_sym = 0;
             logf_("arrived (%s)", near_end ? "within 30 m of the destination" : "Apple says arrived");
             if (!arrival_sent) {
                 const char *dst = obj_get(&g, "DestinationName");
@@ -675,7 +684,8 @@ static void run_live(int secs) {
             if (arrived_at && tnow - arrived_at < 15) {
                 /* hold the destination flag at 0 m for 15 s (or until the next leg starts) */
                 sym_t f = map_maneuver(12, lht, 0, 0);
-                if (visible && tnow != last_sym) { send_symbol(&f, 0, 1, 0); last_sym = tnow; }
+                if (visible && tnow != last_sym && !send_symbol(&f, 0, 1, 0, last_sym == 0))
+                    last_sym = tnow;
                 now_active = 1;
             } else if (arrived_at) {
                 send_route_ended_native();               /* as Ford nav does when the route ends */
@@ -685,7 +695,7 @@ static void run_live(int secs) {
             }
         }
         if (now_active != active) {
-            logf_("guidance state=%d -> %s", state, now_active ? "ACTIVE" : "INACTIVE");
+            logf_("trip state=%d -> %s", state, now_active ? "ACTIVE" : "INACTIVE");
             active = now_active;
             if (!active) minimum = 0;
             sp_idx = -1; g_speed = 0;
@@ -694,12 +704,19 @@ static void run_live(int secs) {
             if (active) { trip_start = tnow; trip_dist0 = geti(&g, "DistanceRemaining", -1); arrival_sent = 0; last_arrive = 0; }
         }
         if (!want) idx = -1;
+        const char *list = obj_get(&g, "RouteGuidanceManeuverCurrentList");
+        if (!list) list = "-";
+        if (want && strcmp(list, last_list)) {
+            snprintf(last_list, sizeof last_list, "%s", list);
+            nc_logged = 0;
+        }
         man_t m;
         int known = active && want && man_lookup(idx, &m);
+        if (known && m.serial > previous) previous = m.serial;
         int hold = active && !want && arrived_at;
         if (!hold && (idx != cur_idx || (!known && visible))) {
             cur_idx = idx; g_approach = 0; road_sent = 0; nc_logged = 0;
-            sent_idx = -1;
+            sent_idx = -1; retry = 0;
             if (want) last_arrive = 0;
         }
         /* INACTIVE (zero) clears the previous GAL instruction. Never reactivate
@@ -713,10 +730,6 @@ static void run_live(int secs) {
             time_t now = time(NULL);
             if (known && !clearing && !visible && !send_status(1)) visible = 1;
             if (known && visible) {
-                if (!road_sent || strcmp(m.road, last_road)) {
-                    send_road(m.road); snprintf(last_road, sizeof last_road, "%s", m.road);
-                    road_sent = 1; last_txt = now;
-                }
                 uint64_t d = (uint64_t)geti(&g, "DistanceToNextManeuver", 0);
                 /* speed: how fast the distance to the turn falls, measured between two of Apple's
                  * distance updates at least 2 s apart (sub-second clock); decays when standing still */
@@ -735,19 +748,44 @@ static void run_live(int secs) {
                 int gu = apple_units_to_google(geti(&g, "DistanceToNextManeuverDisplayUnits", 2));
                 double disp = ds ? getdisp(ds) : (double)d;
                 lht = (m.side == 1);
-                if (now != last_sym || idx != sent_idx || d != sent_d ||
-                    disp != sent_disp || gu != sent_gu || m.type != sent_type) {
-                    sym_t s = map_maneuver(m.type, lht, m.angle, m.have_angle);
-                    send_symbol(&s, d, gu, disp); last_sym = now;
-                    sent_idx = idx; sent_d = d; sent_disp = disp; sent_gu = gu; sent_type = m.type;
+                int turn = idx != sent_idx || m.type != sent_type || m.side != sent_side ||
+                           m.angle != sent_angle || m.have_angle != sent_have;
+                int close = gu == 1 && !g_approach && d < approach_dist();
+                int distance = d != sent_d || disp != sent_disp;
+                int road = !road_sent || strcmp(m.road, last_road);
+                int failed = 0;
+                if (road || now - last_txt >= 4) {
+                    if (!send_road(m.road)) {
+                        snprintf(last_road, sizeof last_road, "%s", m.road);
+                        road_sent = 1; last_txt = now;
+                    } else if (road) failed = 1;
+                    else last_txt = now; /* keep the periodic refresh cadence */
                 }
-                if (now - last_txt >= 4) { send_road(m.road); last_txt = now; }   /* Ford resends every 4 s */
-                last_arrive = is_arrive_type(m.type);
+                if (!failed && (turn || distance || gu != sent_gu || close || retry || now != last_sym)) {
+                    sym_t s = map_maneuver(m.type, lht, m.angle, m.have_angle);
+                    double tn = now_s();
+                    int report = turn || close || retry || gu != sent_gu ||
+                                 (distance && tn - last_sample >= 1.0);
+                    if (turn) logf_("current maneuver %d type=%d side=%d angle=%d present=%d",
+                                    idx, m.type, m.side, m.angle, m.have_angle);
+                    retry = send_symbol(&s, d, gu, disp, report) != 0;
+                    if (!retry) {
+                        if (report) last_sample = tn;
+                        last_sym = now; sent_idx = idx; sent_d = d; sent_disp = disp;
+                        sent_gu = gu; sent_type = m.type; sent_side = m.side;
+                        sent_angle = m.angle; sent_have = m.have_angle;
+                    } else if (turn || road) failed = 1;
+                }
+                if (failed) {
+                    /* Avoid mixing a new name with the previous turn or vice versa. */
+                    send_road("");
+                    clearing = send_status(0) != 0;
+                    visible = 0; sent_idx = -1; road_sent = 0; last_arrive = 0;
+                } else last_arrive = is_arrive_type(m.type);
             } else if (!known && !nc_logged) {
-                const char *list = obj_get(&g, "RouteGuidanceManeuverCurrentList");
                 logf_("guidance withheld: %s idx=%d list=%s count=%d minimum=%d",
                       idx == AMBIGUOUS ? "ambiguous" : idx < 0 ? "invalid list" : "missing maneuver",
-                      idx, list ? list : "-", last_cnt, minimum);
+                      idx, list, index_attr(&g, "RouteGuidanceManeuverCount"), minimum);
                 nc_logged = 1;
             }
             if (now != last_dsec) {                      /* distance/time to destination, every second */
