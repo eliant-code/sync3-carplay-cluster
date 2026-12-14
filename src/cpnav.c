@@ -197,11 +197,12 @@ static void send_route_ended_native(void) {
 }
 
 /* ---------- GAL messages ---------- */
-static void send_status(int active) {
+static int send_status(int active) {
     uint8_t m[MSG_LEN]; memset(m, 0, sizeof m);
     put32(m, 0x500B);
     m[8] = active ? 1 : 0;               /* 1 active, 0 inactive (the cluster treats any non-zero as active) */
-    send_msg(m, active ? "status ACTIVE" : "status INACTIVE");
+    int rc = send_msg(m, active ? "status ACTIVE" : "status INACTIVE");
+    if (active && rc) return rc;
     if (active) {
         /* check SYNC's status afresh for every trip */
         g_restore_at = 0; g_cp_quiet = 0; g_cp_try = time(NULL);
@@ -211,6 +212,7 @@ static void send_status(int active) {
         if (g_arrive_aa) g_restore_at = time(NULL) + 5;
         else proj_restore();
     }
+    return rc;
 }
 
 static void send_road(const char *road) {
@@ -282,7 +284,7 @@ static void send_symbol(const sym_t *s, uint64_t dist_m, int gunit, double disp)
 
 /* ---------- Apple maneuver -> Ford symbol ---------- */
 static uint8_t roundabout_dir(int a, int lht) {   /* Apple: +90 = right; Ford byte: CCW */
-    int ccw = (-a) % 360; if (ccw < 0) ccw += 360;
+    int ccw = -(a % 360); if (ccw < 0) ccw += 360;
     int step = ((ccw + 22) / 45) % 8;              /* Ford cluster accepts 45-degree steps */
     if (step == 4)
         step = ccw > 180 ? 5 : ccw < 180 ? 3 : (lht ? 5 : 3);
@@ -370,43 +372,125 @@ static double getdisp(const char *s) {
     for (char *p = t; *p; p++) if (*p == ',') *p = '.';
     return atof(t);
 }
-/* First entry of RouteGuidanceManeuverCurrentList ("[3,4]"), or -1 if the list is empty. */
-static int current_index(const obj_t *g) {
-    const char *p = obj_get(g, "RouteGuidanceManeuverCurrentList");
-    if (!p) return -1;
-    const char *b = strchr(p, '['); if (b) p = b + 1;
+/* JaNeinHub, issue #3: on 21194 and 23188 the list prints only the
+ * first decimal digit of each uint16 index. The individual Index is intact.
+ * Validate the entire list. A multi-digit token rules out that formatter. */
+static int number(const char **pp) {
+    const char *p = *pp;
     while (*p == ' ') p++;
     if (*p < '0' || *p > '9') return -1;
-    return atoi(p);
+    int n = 0;
+    do {
+        n = n * 10 + *p++ - '0';
+        if (n > 65535) return -1;
+    } while (*p >= '0' && *p <= '9');
+    while (*p == ' ') p++;
+    *pp = p;
+    return n;
+}
+static int index_attr(const obj_t *o, const char *key) {
+    const char *p = obj_get(o, key);
+    if (!p) return -1;
+    int n = number(&p);
+    return *p ? -1 : n;
+}
+#define AMBIGUOUS (-2)
+static int current_index(const obj_t *g, int *minimum) {
+    const char *p = obj_get(g, "RouteGuidanceManeuverCurrentList");
+    int count = index_attr(g, "RouteGuidanceManeuverCount");
+    int first = -1, full = 0;
+    if (!p) return -1;
+    while (*p == ' ') p++;
+    if (*p++ != '[') return -1;
+    for (;;) {
+        int n = number(&p);
+        if (n < 0 || (count >= 0 && n >= count)) return -1;
+        if (first < 0) first = n;
+        if (n >= 10) full = 1;
+        if (*p != ',') break;
+        p++;
+    }
+    if (*p++ != ']') return -1;
+    while (*p == ' ') p++;
+    if (*p) return -1;
+    if (full || !first) {
+        *minimum = first;
+        return first;
+    }
+    /* A missing object isn't evidence against an index. Intersect all prefix
+     * ranges with the remaining route, even across ring wrap and skipped turns.
+     * Don't assume consecutive list entries, five cached ahead, or a GPS jump. */
+    int limit = count < 0 ? 65536 : count, candidate = -1;
+    for (int scale = 1; first * scale < limit; scale *= 10) {
+        int lo = first * scale, hi = lo + scale;
+        if (lo < *minimum) lo = *minimum;
+        if (hi > limit) hi = limit;
+        if (lo >= hi) continue;
+        if (candidate >= 0) return AMBIGUOUS;
+        candidate = *minimum = lo;
+        if (hi - lo > 1) return AMBIGUOUS;
+    }
+    return candidate;
 }
 
 /* Maneuver cache filled by a PPS delta subscriber thread. Apple numbers the maneuvers of a
  * route from 0 and sends a few ahead; long routes can have hundreds, so this is a ring keyed
  * by index (each entry remembers its full index). */
 #define MAXMAN 128
-typedef struct { int valid; int idx; int type; int side; int angle; int have_angle; char road[160]; time_t at; } man_t;
+typedef struct { int valid; int idx; int type; int side; int angle; int have_angle; char road[160]; uint64_t serial; } man_t;
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static man_t g_man[MAXMAN];
-/* Apple reuses maneuver numbers when it recalculates or starts a new route. Anything cached
- * before the last route change is ignored (no stale street names) until Apple resends it. */
-static time_t g_route_reset = 0;
-static void route_changed_at(const char *why, time_t t) {
+/* Keep objects delivered since the previous guidance snapshot. A five-second
+ * time window could admit the previous route's turn with the same index. */
+static uint64_t g_serial, g_route_reset;
+static uint64_t snapshot(void) {
     pthread_mutex_lock(&g_mu);
-    if (t > g_route_reset) g_route_reset = t;    /* never move the cut-off back */
+    uint64_t serial = g_serial;
+    pthread_mutex_unlock(&g_mu);
+    return serial;
+}
+static void route_changed_at(const char *why, uint64_t serial) {
+    pthread_mutex_lock(&g_mu);
+    if (serial > g_route_reset) g_route_reset = serial;
     pthread_mutex_unlock(&g_mu);
     logf_("route changed (%s): older maneuver details dropped", why);
 }
-/* During a trip (reroute, new destination): Apple sends the new route's maneuvers from 0 at
- * about the same time it updates the route; keep what arrived in the last 5 s. */
-static void route_changed(const char *why) { route_changed_at(why, time(NULL) - 5); }
 static int man_lookup(int idx, man_t *out) {
     int ok = 0;
     if (idx < 0) return 0;
     pthread_mutex_lock(&g_mu);
     const man_t *e = &g_man[idx % MAXMAN];
-    if (e->valid && e->idx == idx && e->at >= g_route_reset) { *out = *e; ok = 1; }
+    if (e->valid && e->idx == idx && e->serial > g_route_reset) { *out = *e; ok = 1; }
     pthread_mutex_unlock(&g_mu);
     return ok;
+}
+
+static void cache_maneuver(const obj_t *cur) {
+    int idx = index_attr(cur, "Index");
+    if (idx < 0) return;
+    man_t m; memset(&m, 0, sizeof m);
+    m.idx = idx;
+    m.type = index_attr(cur, "ManeuverType");
+    m.valid = m.type >= 0;
+    m.side = geti(cur, "DrivingSide", 0);
+    const char *ang = obj_get(cur, "JunctionElementExitAngle");
+    m.have_angle = ang != NULL;
+    m.angle = ang ? atoi(ang) : 0;
+    if (m.angle > 32767) m.angle -= 65536;  /* published as unsigned 16-bit: 65446 = -90 */
+    const char *r = obj_get(cur, "AfterManeuverRoadName");
+    if (!r || !*r) r = obj_get(cur, "ManeuverDescription");
+    snprintf(m.road, sizeof m.road, "%s", r ? r : "");
+    pthread_mutex_lock(&g_mu);
+    man_t *old = &g_man[idx % MAXMAN];
+    int changed = old->serial <= g_route_reset || old->idx != idx || old->type != m.type ||
+                  old->side != m.side || old->angle != m.angle || old->have_angle != m.have_angle ||
+                  strcmp(old->road, m.road);
+    m.serial = ++g_serial;
+    *old = m;
+    pthread_mutex_unlock(&g_mu);
+    if (!changed) return;
+    logf_("maneuver[%d] type=%d side=%d angle=%s road=%s", idx, m.type, m.side,
+          ang ? ang : "-", m.road);
 }
 
 static void *man_thread(void *arg) {
@@ -425,26 +509,14 @@ static void *man_thread(void *arg) {
             int ch = obj_apply(&cur, buf);
             /* the iPhone driver deleted the object (e.g. iPhone unplugged): this handle would
              * never see the new one, so open it again once it's back */
-            if (ch < 0) { logf_("maneuver object deleted: waiting for it to come back"); break; }
+            if (ch < 0) {
+                route_changed_at("maneuver object deleted", snapshot());
+                break;
+            }
             /* nothing changed: don't re-date the last maneuver (it would get past the
              * route-change cut-off as if it were new) */
             if (ch == 0) continue;
-            int idx = geti(&cur, "Index", -1);
-            if (idx < 0) continue;
-            man_t m; memset(&m, 0, sizeof m);
-            m.valid = 1; m.idx = idx; m.at = time(NULL);
-            m.type = geti(&cur, "ManeuverType", 0);
-            m.side = geti(&cur, "DrivingSide", 0);
-            const char *ang = obj_get(&cur, "JunctionElementExitAngle");
-            m.have_angle = ang != NULL;
-            m.angle = ang ? atoi(ang) : 0;
-            if (m.angle > 32767) m.angle -= 65536;  /* published as unsigned 16-bit: 65446 = -90 */
-            const char *r = obj_get(&cur, "AfterManeuverRoadName");
-            if (!r || !*r) r = obj_get(&cur, "ManeuverDescription");
-            snprintf(m.road, sizeof m.road, "%s", r ? r : "");
-            pthread_mutex_lock(&g_mu); g_man[idx % MAXMAN] = m; pthread_mutex_unlock(&g_mu);
-            logf_("maneuver[%d] type=%d side=%d angle=%s road=%s", idx, m.type, m.side,
-                  ang ? ang : "-", m.road);
+            cache_maneuver(&cur);
         }
         close(fd); sleep(1);
     }
@@ -500,43 +572,73 @@ static void run_live(int secs) {
     logf_("live mode for %d s (0 = forever)", secs);
     pthread_t th; pthread_create(&th, NULL, man_thread, NULL);
     time_t end = secs ? time(NULL) + secs : 0;
-    int active = 0;
-    int cur_idx = -2, road_sent = 0, nc_logged = 0, lht = 1, last_arrive = 0, arrived_close = 0;
+    int active = 0, visible = 0, clearing = 0, minimum = 0;
+    uint64_t previous = 0, stopped = 0;
+    int cur_idx = -3, road_sent = 0, nc_logged = 0, lht = 1, last_arrive = 0, arrived_close = 0;
     char last_road[160] = "";
     time_t last_sym = 0, last_txt = 0, last_dsec = 0, arrived_at = 0, trip_start = 0;
     uint64_t sent_d = (uint64_t)-1;
     double sent_disp = -1.0;
     int sent_gu = -1, sent_type = -1, sent_idx = -1;
-    time_t raw_off_since = 0, apple_stop = 0;   /* when Apple's guidance last stopped */
+    time_t raw_off_since = 0;
     long trip_dist0 = -1; int arrival_sent = 0;
     static char last_dst_rc[160] = ""; int last_cnt = -1, last_state = -1;
     int sp_idx = -1; uint64_t sp_d = 0; double sp_t = 0;
     while (!end || time(NULL) < end) {
         proj_restore_due();
         static obj_t g; g.n = 0;
+        uint64_t before = snapshot();
         int ok = read_obj(PPS_GUID, &g) == 0;
         int state = ok ? geti(&g, "RouteGuidanceState", 0) : 0;
         time_t tnow = time(NULL);
-        /* route changes during a trip (reroute, new destination, recalculating). Between trips
-         * the new-trip rule below decides, so turns Apple sent while you looked at the route
-         * before tapping Go are kept. */
+        const char *change = NULL;
         if (ok) {
             const char *dn = obj_get(&g, "DestinationName");
-            int cnt = geti(&g, "RouteGuidanceManeuverCount", -1);
-            if (dn && strcmp(dn, last_dst_rc)) { if (active && last_dst_rc[0]) route_changed("destination"); snprintf(last_dst_rc, sizeof last_dst_rc, "%s", dn); }
-            if (cnt != last_cnt) { if (active && last_cnt > 0) route_changed("maneuver count"); last_cnt = cnt; }
-            if (state != last_state) { if (active && (state == 3 || state == 5)) route_changed("recalculating"); last_state = state; }
+            int cnt = index_attr(&g, "RouteGuidanceManeuverCount");
+            if (dn && strcmp(dn, last_dst_rc)) {
+                if (active && last_dst_rc[0]) change = "destination";
+                snprintf(last_dst_rc, sizeof last_dst_rc, "%s", dn);
+            }
+            if (cnt >= 0 && cnt != last_cnt && active && last_cnt > 0) change = "maneuver count";
+            if (cnt >= 0) last_cnt = cnt;
         }
-        /* Apple's own view: guiding (not "no route" 0, not "arrived" 2) */
-        int raw_want = ok && state != 0 && state != 2 && obj_get(&g, "DistanceToNextManeuver") != NULL;
-        if (!raw_want) { if (!raw_off_since) raw_off_since = tnow; }
-        else if (raw_off_since) { apple_stop = raw_off_since; raw_off_since = 0; }
-        int want = raw_want;
+        if (state != last_state) {
+            logf_("Apple guidance state %d -> %d", last_state, state);
+            if (active && (state == 3 || state == 5)) change = "recalculating";
+            last_state = state;
+        }
+        int raw_want = ok && state != 0 && state != 2;
+        int have_distance = geti(&g, "DistanceToNextManeuver", -1) >= 0;
+        if (!raw_want) {
+            if (!raw_off_since) { raw_off_since = tnow; stopped = previous; }
+        } else if (raw_off_since) {
+            route_changed_at("guidance resumed", stopped);
+            raw_off_since = 0;
+            minimum = 0;
+        }
+        /* An index reset to zero can also mark a reroute with unchanged
+         * destination and count. Never reuse the old first turn. */
+        if (!change && raw_want && minimum > 0) {
+            int probe = 0;
+            if (current_index(&g, &probe) == 0) change = "index reset";
+        }
+        if (change) {
+            route_changed_at(change, previous);
+            minimum = 0; cur_idx = -3; last_arrive = 0; sp_idx = -1; g_speed = 0;
+        }
+        previous = before;
+        int want = raw_want && have_distance;
         /* Apple often never reports Arrived (e.g. stopping in a car park): treat "final maneuver
          * and within 30 m" as arrival too. Once arrived that way, stay arrived until 80 m away,
          * so GPS jitter while parked can't restart the guidance. */
         int rem = ok ? geti(&g, "DistanceRemaining", 99999) : 99999;
-        int near_end = want && last_arrive && rem <= (arrived_close ? 80 : 30);
+        int idx = -1;
+        if (want) {
+            if (arrived_at && !arrived_close) minimum = 0;
+            idx = current_index(&g, &minimum);
+        }
+        int near_end = want && last_arrive && (arrived_close || (idx >= 0 && idx == cur_idx)) &&
+                       rem <= (arrived_close ? 80 : 30);
         if (!near_end) arrived_close = 0;
         if (near_end) want = 0;
         if (active && ok && (state == 2 || near_end) && !arrived_at) {
@@ -557,49 +659,60 @@ static void run_live(int secs) {
                  * inactive: start the leg here as a new trip would start, or its arrival would
                  * send no destination details */
                 logf_("next leg (destination flag was held)");
-                if (apple_stop > trip_start) route_changed_at("next leg", apple_stop);
-                cur_idx = -2; road_sent = 0; nc_logged = 0; last_road[0] = 0;
+                last_arrive = 0;
+                cur_idx = -3; road_sent = 0; nc_logged = 0; last_road[0] = 0;
                 trip_start = tnow; trip_dist0 = geti(&g, "DistanceRemaining", -1); arrival_sent = 0;
             }
         }
-        if (active && want && !g_have_cp && tnow - g_cp_try >= 5) {
+        if (visible && want && !g_have_cp && tnow - g_cp_try >= 5) {
             /* the check at the start of the trip failed (e.g. the phone was still connecting) */
             g_cp_try = tnow;
             if ((g_have_cp = check_carplay_status())) proj_aa();
         }
-        if (active && want && g_have_cp && !g_proj_aa) proj_aa();   /* next leg after a stop */
+        if (visible && want && g_have_cp && !g_proj_aa) proj_aa();   /* next leg after a stop */
         int now_active = want;
         if (!want && active) {
             if (arrived_at && tnow - arrived_at < 15) {
                 /* hold the destination flag at 0 m for 15 s (or until the next leg starts) */
                 sym_t f = map_maneuver(12, lht, 0, 0);
-                if (tnow != last_sym) { send_symbol(&f, 0, 1, 0); last_sym = tnow; }
+                if (visible && tnow != last_sym) { send_symbol(&f, 0, 1, 0); last_sym = tnow; }
                 now_active = 1;
             } else if (arrived_at) {
                 send_route_ended_native();               /* as Ford nav does when the route ends */
                 now_active = 0;
-            } else if (raw_off_since && tnow - raw_off_since < 10) {
-                now_active = 1;                          /* brief drop-outs (rerouting): keep the last arrow */
+            } else if (raw_want || (raw_off_since && tnow - raw_off_since < 10)) {
+                now_active = 1;                          /* keep trip bookkeeping through brief drop-outs */
             }
         }
         if (now_active != active) {
             logf_("guidance state=%d -> %s", state, now_active ? "ACTIVE" : "INACTIVE");
-            if (now_active && apple_stop > trip_start)  /* Apple's guidance stopped since the last trip */
-                route_changed_at("new trip", apple_stop);
-            send_status(now_active); active = now_active;
-            cur_idx = -2; road_sent = 0; nc_logged = 0; last_road[0] = 0;
+            active = now_active;
+            if (!active) minimum = 0;
+            sp_idx = -1; g_speed = 0;
+            cur_idx = -3; road_sent = 0; nc_logged = 0; last_road[0] = 0;
             /* (last_arrive is kept while inactive: it holds the arrival until 80 m away) */
             if (active) { trip_start = tnow; trip_dist0 = geti(&g, "DistanceRemaining", -1); arrival_sent = 0; last_arrive = 0; }
         }
+        if (!want) idx = -1;
+        man_t m;
+        int known = active && want && man_lookup(idx, &m);
+        int hold = active && !want && arrived_at;
+        if (!hold && (idx != cur_idx || (!known && visible))) {
+            cur_idx = idx; g_approach = 0; road_sent = 0; nc_logged = 0;
+            sent_idx = -1;
+            if (want) last_arrive = 0;
+        }
+        /* INACTIVE (zero) clears the previous GAL instruction. Never reactivate
+         * over a failed clear. A successful McSend is queue acceptance only. */
+        if (visible && !known && !hold) {
+            send_road("");
+            clearing = 1; visible = 0; last_sym = 0;
+        }
+        if (clearing && !send_status(0)) clearing = 0;
         if (active && want) {
-            int idx = current_index(&g);
-            if (idx != cur_idx) {                        /* next maneuver: small arrow, fresh name */
-                cur_idx = idx; g_approach = 0; road_sent = 0; nc_logged = 0; last_arrive = 0;
-                sent_idx = -1;
-            }
-            man_t m;
             time_t now = time(NULL);
-            if (man_lookup(idx, &m)) {
+            if (known && !clearing && !visible && !send_status(1)) visible = 1;
+            if (known && visible) {
                 if (!road_sent || strcmp(m.road, last_road)) {
                     send_road(m.road); snprintf(last_road, sizeof last_road, "%s", m.road);
                     road_sent = 1; last_txt = now;
@@ -630,8 +743,12 @@ static void run_live(int secs) {
                 }
                 if (now - last_txt >= 4) { send_road(m.road); last_txt = now; }   /* Ford resends every 4 s */
                 last_arrive = is_arrive_type(m.type);
-            } else if (!nc_logged) {
-                logf_("current maneuver %d not known yet", idx); nc_logged = 1;
+            } else if (!known && !nc_logged) {
+                const char *list = obj_get(&g, "RouteGuidanceManeuverCurrentList");
+                logf_("guidance withheld: %s idx=%d list=%s count=%d minimum=%d",
+                      idx == AMBIGUOUS ? "ambiguous" : idx < 0 ? "invalid list" : "missing maneuver",
+                      idx, list ? list : "-", last_cnt, minimum);
+                nc_logged = 1;
             }
             if (now != last_dsec) {                      /* distance/time to destination, every second */
                 send_dist_to_dest((uint32_t)geti(&g, "TimeRemainingToDestination", 0),
@@ -641,7 +758,7 @@ static void run_live(int secs) {
         }
         usleep(active ? 100000 : 250000);
     }
-    if (active) send_status(0);
+    if (visible || clearing) send_status(0);
 }
 
 int main(int argc, char **argv) {
