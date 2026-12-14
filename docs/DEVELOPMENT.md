@@ -212,3 +212,21 @@ See [the trial procedure](VEHICLE-TEST.md). Block release pending evidence of
 actual clearing, usable route coverage, hybrid status restoration and stable
 long-running message rates. Cold-start feed restart and crash recovery remain
 open. No merge, release, public issue update or production installer change.
+
+## Repository audit · 14 December 2026
+
+Reviewed the 36 tracked files at bd3ca7f and the history reachable from the
+local branch, all three GitHub branches and both release tags. The original
+three test scripts moved from `test-sticks/` to `dev/test-sticks/` unchanged
+in d8c44ba. The Claude branch tip 316ac8f and v1.1.3 (00201a1) have identical
+trees. See the [recording and development inventory](../dev/README.md) before
+planning new diagnostics.
+
+Compared all six public ZIPs with their respective tags. All v1.1.3 files
+matched. The v1.1.2 installer ZIP contains the later FMods Tools 3.4 check
+from 302056f, while the tag checks for the launcher alone. The other v1.1.2
+files matched. Both released status sticks collect the current log only.
+The development script gained backup collection in e6d180c.
+
+Git integrity, PNG verification, shell syntax, the host suite and JaNeinHub's
+13,718-case test passed during this audit. No vehicle scripts were run.
