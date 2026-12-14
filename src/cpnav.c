@@ -27,7 +27,7 @@
 #include <time.h>
 #include <pthread.h>
 
-#define CPNAV_VERSION "1.1.3"
+#define CPNAV_VERSION "1.1.4-dev"
 
 /* Ford message-queue API (plain C exports of libNS_FrameworkUnified.so) */
 extern void *McOpenSender(const char *name);
@@ -281,9 +281,12 @@ static void send_symbol(const sym_t *s, uint64_t dist_m, int gunit, double disp)
 }
 
 /* ---------- Apple maneuver -> Ford symbol ---------- */
-static uint8_t dir_from_apple_angle(int a) {      /* Apple: +90 = right; Ford byte: CCW */
+static uint8_t roundabout_dir(int a, int lht) {   /* Apple: +90 = right; Ford byte: CCW */
     int ccw = (-a) % 360; if (ccw < 0) ccw += 360;
-    return (uint8_t)((ccw * 256 + 180) / 360);
+    int step = ((ccw + 22) / 45) % 8;              /* Ford cluster accepts 45-degree steps */
+    if (step == 4)
+        step = ccw > 180 ? 5 : ccw < 180 ? 3 : (lht ? 5 : 3);
+    return (uint8_t)(step << 5);
 }
 
 static sym_t map_maneuver(int t, int lht, int exit_angle, int have_angle) {
@@ -298,7 +301,7 @@ static sym_t map_maneuver(int t, int lht, int exit_angle, int have_angle) {
     case 4: case 18: case 26: s.code = 4; s.dir = 0xFF; break;   /* U-turn */
     case 6: s.code = 20; break;                                  /* enter roundabout */
     case 7: s.code = 20; s.dir = lht ? 0xE0 : 0x20; break;       /* exit roundabout */
-    case 19: s.code = 20; s.dir = 0x80; break;                   /* U-turn at roundabout */
+    case 19: s.code = 20; s.dir = roundabout_dir(180, lht); break; /* U-turn at roundabout */
     case 8: case 9: case 22: case 23: {                          /* ramps */
         int left = (t == 22) || ((t == 8 || t == 9) && lht);
         s.seg = 2; s.kind = 10; s.code = left ? 12 : 13; s.exitb = left ? 0x20 : 0xE0; break; }
@@ -310,7 +313,7 @@ static sym_t map_maneuver(int t, int lht, int exit_angle, int have_angle) {
     default:
         if (t >= 28 && t <= 46) {                                /* roundabout exit N */
             s.code = 20;
-            s.dir = have_angle ? dir_from_apple_angle(exit_angle) : 0;
+            s.dir = have_angle ? roundabout_dir(exit_angle, lht) : 0;
         } else s.code = 0;                                       /* straight / follow road */
     }
     return s;
@@ -501,6 +504,9 @@ static void run_live(int secs) {
     int cur_idx = -2, road_sent = 0, nc_logged = 0, lht = 1, last_arrive = 0, arrived_close = 0;
     char last_road[160] = "";
     time_t last_sym = 0, last_txt = 0, last_dsec = 0, arrived_at = 0, trip_start = 0;
+    uint64_t sent_d = (uint64_t)-1;
+    double sent_disp = -1.0;
+    int sent_gu = -1, sent_type = -1, sent_idx = -1;
     time_t raw_off_since = 0, apple_stop = 0;   /* when Apple's guidance last stopped */
     long trip_dist0 = -1; int arrival_sent = 0;
     static char last_dst_rc[160] = ""; int last_cnt = -1, last_state = -1;
@@ -589,6 +595,7 @@ static void run_live(int secs) {
             int idx = current_index(&g);
             if (idx != cur_idx) {                        /* next maneuver: small arrow, fresh name */
                 cur_idx = idx; g_approach = 0; road_sent = 0; nc_logged = 0; last_arrive = 0;
+                sent_idx = -1;
             }
             man_t m;
             time_t now = time(NULL);
@@ -615,9 +622,11 @@ static void run_live(int secs) {
                 int gu = apple_units_to_google(geti(&g, "DistanceToNextManeuverDisplayUnits", 2));
                 double disp = ds ? getdisp(ds) : (double)d;
                 lht = (m.side == 1);
-                if (now != last_sym) {
+                if (now != last_sym || idx != sent_idx || d != sent_d ||
+                    disp != sent_disp || gu != sent_gu || m.type != sent_type) {
                     sym_t s = map_maneuver(m.type, lht, m.angle, m.have_angle);
                     send_symbol(&s, d, gu, disp); last_sym = now;
+                    sent_idx = idx; sent_d = d; sent_disp = disp; sent_gu = gu; sent_type = m.type;
                 }
                 if (now - last_txt >= 4) { send_road(m.road); last_txt = now; }   /* Ford resends every 4 s */
                 last_arrive = is_arrive_type(m.type);
@@ -630,7 +639,7 @@ static void run_live(int secs) {
                 last_dsec = now;
             }
         }
-        usleep(250000);
+        usleep(active ? 100000 : 250000);
     }
     if (active) send_status(0);
 }
