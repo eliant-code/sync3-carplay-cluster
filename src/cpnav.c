@@ -647,11 +647,12 @@ static void run_live(int secs) {
             raw_off_since = 0;
             minimum = 0;
         }
-        /* An index reset to zero can also mark a reroute with unchanged
-         * destination and count. Never reuse the old first turn. */
+        /* A definite backward jump can also mark a reroute with unchanged
+         * destination and count. A truncated prefix alone cannot prove one. */
         if (!change && raw_want && minimum > 0) {
             int probe = 0;
-            if (current_index(&g, &probe) == 0) change = "index reset";
+            int exact = current_index(&g, &probe);
+            if (exact >= 0 && exact < minimum) change = "index reset";
         }
         if (change) {
             route_changed_at(change, previous);

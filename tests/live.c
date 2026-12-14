@@ -232,7 +232,12 @@ static void long_route(int n) {
         route(1,151,list,700,100000-n*300,"Long");
     }
     if (n == 150) route(1,151,"[1]",120,400,"Long");
-    if (n == 151) assert(!on && !*street);
+    if (n == 151) {
+        assert(!on && !*street);
+        route(1,151,"[100]",200,400,"Long");
+    }
+    if (n == 152) { assert(!on); turn(100,2,1,NULL,"Replacement"); }
+    if (n == 153) assert(on && !strcmp(street,"Replacement"));
 }
 static void rapid(int n) {
     if (!n) turn(0,2,1,NULL,"Fast");
