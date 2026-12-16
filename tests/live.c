@@ -254,6 +254,35 @@ static void missing(int n) {
     if (n == 7) { assert(!on); route(1,3,"[0]",450,850,"Y"); }
     if (n == 8) assert(on && !strcmp(street,"New"));
 }
+/* Reroute cut-off. Polls are 0.1 s apart. */
+static void cutoff(int n) {
+    /* the maintainer's case: turn 150 arrives, 0.4 s later the count changes */
+    if (!n) { turn(149,1,0,NULL,"Old 149"); route(1,160,"[149,150]",300,9000,"C"); }
+    if (n == 2) { assert(on && !strcmp(street,"Old 149")); route(1,160,"[150]",900,8800,"C"); }
+    if (n == 3) { assert(!on); turn(150,2,0,NULL,"New 150"); }
+    if (n == 4) assert(on && !strcmp(street,"New 150"));
+    if (n == 7) route(1,170,"[150]",880,8780,"C");
+    if (n == 8) assert(on && !strcmp(street,"New 150"));          /* kept across the count change */
+    /* Apple reroutes, new turns first: 0 and 1 arrive, then the count changes */
+    if (n == 20) { turn(0,1,0,NULL,"R0"); turn(1,2,0,NULL,"R1"); }
+    if (n == 24) route(1,12,"[0,1]",400,5000,"C");
+    if (n == 25) assert(on && !strcmp(street,"R0"));
+    /* an old turn from before that turn 0 must not come back */
+    if (n == 26) route(1,12,"[1]",300,4900,"C");
+    if (n == 27) assert(on && !strcmp(street,"R1"));
+    if (n == 28) route(1,12,"[3]",300,4800,"C");                  /* not sent for this route */
+    if (n == 29) assert(!on);
+    /* guidance first: count changes, turns arrive 0.4 s later. An old turn
+     * kept from the last 5 s is dropped once the new turn 0 arrives. */
+    if (n == 40) { turn(5,1,0,NULL,"Old 5"); route(1,12,"[1]",200,4700,"C"); }
+    if (n == 45) route(1,9,"[5]",200,4600,"C");                   /* count change, same numbering? */
+    if (n == 46) assert(on && !strcmp(street,"Old 5"));           /* kept: arrived 0.5 s earlier */
+    if (n == 47) route(1,9,"[0]",200,4600,"C");
+    if (n == 48) assert(!on);
+    if (n == 50) turn(0,2,0,NULL,"Fresh 0");
+    if (n == 51) { assert(on && !strcmp(street,"Fresh 0")); route(1,9,"[5]",200,4500,"C"); }
+    if (n == 52) assert(!on);                                     /* Old 5 went with the restart */
+}
 static void constant(int n) {
     if (!n) { turn(0,2,1,NULL,"Steady"); route(1,3,"[0]",500,900,"X"); }
 }
@@ -267,6 +296,7 @@ int main(int argc, char **argv) {
     run(cold, 16);
     run(legs, 18);
     run(missing, 2);
+    run(cutoff, 6);
     run(constant, 3600);
     assert(poll_no == 36000 && symbols == 3600 && roads == 900 && dist == 3600);
     assert(ftell(g_log) < 100000);

@@ -451,16 +451,258 @@ static int current_index(const obj_t *g, int *minimum) {
     return candidate;
 }
 
+/* ---------- long routes: follow the current turn (JaNeinHub, issue #3) ----------
+ * The truncated list alone cannot tell turn 12 from turn 15. So the bridge
+ * follows the route itself: it keeps a range lo..hi of turns the car can be
+ * on, moves it forward when a turn is passed and uses the list's digits only
+ * to check and narrow it. Guidance is shown only when exactly one turn is
+ * left and every list entry agrees with it. Anything uncertain widens the
+ * range, so the bridge withholds guidance rather than guess.
+ *
+ * Signals that a turn may have been passed:
+ *   JUMP  distance to the next turn rose by TRK_JUMP m or more from within
+ *         TRK_SHORT m of the turn
+ *   RISE  a smaller rise (over TRK_JITTER m) from within TRK_NEAR m
+ *   NEW   Apple sent a turn with a higher Index than before (it keeps a few
+ *         turns ahead; the number ahead is not relied on)
+ *   STATE ManeuverState went from prepare/execute (2/3) back to continue (0)
+ *   LIST  the list's text changed
+ *   GAP   DistanceRemaining minus DistanceToNextManeuver (the length of the
+ *         route beyond the next turn) shrank by about the new distance to
+ *         the next turn. It stays put when GPS jitter moves both distances,
+ *         so it also catches a turn passed with no jump (two turns close
+ *         together) and tells a real jump from a jittery one.
+ * An update in which both distances moved by the same amount is GPS or car
+ * movement along the route, not a turn: a rise then is not a JUMP or RISE.
+ * GAP and that check are used only while DistanceRemaining has been seen to
+ * follow the route closely (TRK_REM_GOOD).
+ * One signal alone only widens the range ("possible turn"). A distance
+ * signal plus NEW, STATE, LIST or GAP, or two of those four, within
+ * TRK_WINDOW seconds moves it forward. A JUMP that falls straight back is GPS jitter and is
+ * undone. Once Apple has sent the route's last turn (no more NEW to come),
+ * a JUMP whose distance then keeps falling at a driving pace is enough. */
+#define TRK_SHORT 150
+#define TRK_JUMP 50
+#define TRK_NEAR 60
+#define TRK_JITTER 15
+#define TRK_WINDOW 6.0
+#define TRK_SETTLE 3.0
+#define TRK_RACE 0.15
+/* DistanceRemaining is only used once it has tracked DistanceToNextManeuver
+ * to within 3 m for this many updates away from turns (it may be rounded,
+ * late or missing on some phones or firmware). Kept across routes. */
+#define TRK_REM_GOOD 10
+static int g_rem_good;
+enum { SIG_JUMP = 1, SIG_RISE = 2, SIG_NEW = 4, SIG_STATE = 8, SIG_LIST = 16, SIG_GAP = 32 };
+typedef struct {
+    int on, lo, hi;               /* the current turn is one of lo..hi */
+    int pend, pa, pb, defer;      /* unconfirmed signals; range before them; not widened yet */
+    double pend_t; int pend_d0, pend_dprev;
+    int credit; double credit_t;  /* a pass moved without NEW may absorb a late one */
+    int last_d, last_rem, high, phase, quiet, calm;
+    char list[64];
+    double start;
+} trk_t;
+static trk_t g_trk;
+static void trk_reset(trk_t *t) {
+    memset(t, 0, sizeof *t);
+    t->last_d = t->last_rem = t->high = t->phase = -1;
+    t->start = -1;
+}
+static int lead_digit(int x) { while (x >= 10) x /= 10; return x; }
+static const char *sig_names(int s) {
+    static char b[48];
+    snprintf(b, sizeof b, "%s%s%s%s%s%s", s & SIG_JUMP ? "+jump" : "", s & SIG_RISE ? "+rise" : "",
+             s & SIG_NEW ? "+new turn" : "", s & SIG_STATE ? "+state" : "", s & SIG_LIST ? "+list" : "",
+             s & SIG_GAP ? "+gap" : "");
+    return b + (*b == '+');
+}
+static void trk_commit(trk_t *t, double now, const char *why) {
+    if (t->lo < t->pa + 1) t->lo = t->pa + 1;
+    if (t->hi < t->pb + 1) t->hi = t->pb + 1;   /* the list may have ruled out a pass not yet made */
+    if (!(t->pend & SIG_NEW)) { t->credit = 1; t->credit_t = now; }
+    logf_("tracker t=%.3f: turn passed (%s), turn %d..%d", now, why, t->lo, t->hi);
+    t->pend = 0; t->defer = 0;
+}
+static void trk_drop(trk_t *t, double now, const char *why) {
+    if (t->defer && t->hi < t->pb + 1) t->hi = t->pb + 1;
+    t->defer = 0;
+    logf_("tracker t=%.3f: %s (%s), turn %d..%d", now, why, sig_names(t->pend), t->lo, t->hi);
+    t->pend = 0;
+}
+static void trk_signal(trk_t *t, int s, double now, int d, int dprev, int defer) {
+    const int dist = SIG_JUMP | SIG_RISE;
+    if (s == SIG_NEW && t->credit && now - t->credit_t <= TRK_WINDOW) { t->credit = 0; return; }
+    if ((s & SIG_NEW) && t->credit) t->credit = 0;
+    if (t->pend && ((t->pend & s) || ((s & dist) && (t->pend & dist))))
+        trk_drop(t, now, "two possible turns, range stays wide");
+    if (!t->pend) {
+        t->pa = t->lo; t->pb = t->hi; t->pend_t = now;
+        t->defer = defer;
+        if (!defer) t->hi++;
+    } else if (t->defer) { t->defer = 0; if (t->hi < t->pb + 1) t->hi = t->pb + 1; }
+    t->pend |= s;
+    if (s & dist) { t->pend_d0 = d; t->pend_dprev = dprev; }
+    int p = t->pend, other = p & (SIG_NEW | SIG_STATE | SIG_LIST | SIG_GAP);
+    if (((p & dist) && other) || (other & (other - 1)))
+        trk_commit(t, now, sig_names(p));
+    else
+        logf_("tracker t=%.3f: possible turn (%s, distance %d -> %d), turn %d..%d", now, sig_names(p),
+              dprev, d, t->lo, t->hi);
+}
+static int list_digits(const obj_t *g, int *v, int max) {
+    const char *p = obj_get(g, "RouteGuidanceManeuverCurrentList");
+    int n = 0;
+    if (!p) return -1;
+    while (*p == ' ') p++;
+    if (*p++ != '[') return -1;
+    for (;;) {
+        int x = number(&p);
+        if (x < 0 || n >= max) return -1;
+        v[n++] = x;
+        if (*p != ',') break;
+        p++;
+    }
+    return *p == ']' ? n : -1;
+}
+/* Called on every guidance poll while guidance is wanted. exact is
+ * current_index's answer; the tracker's own answer is used only when that is
+ * AMBIGUOUS and the route has more than ten turns. */
+static int trk_step(trk_t *t, const obj_t *g, int exact, int minimum, int count, int high, double now) {
+    int d = geti(g, "DistanceToNextManeuver", -1), phase = geti(g, "ManeuverState", -1);
+    int rem = geti(g, "DistanceRemaining", -1), rprev = t->last_rem;
+    int dprev = t->last_d, moved = d >= 0 && d != t->last_d, news = 0, sig = 0;
+    int top = count > 0 ? count - 1 : 65535, last_sent = count > 0 && t->high >= count - 1;
+    if (t->start < 0) t->start = now;
+    if (high > t->high) {
+        if (t->high >= 0 && now - t->start >= TRK_SETTLE) news = high - t->high;
+        t->high = high;
+    }
+    if (moved || rem != t->last_rem) { t->last_d = d; t->last_rem = rem; }
+    if (t->credit && now - t->credit_t > TRK_WINDOW) t->credit = 0;
+    /* Both distances moved together: the car (or its GPS position) moved
+     * along the route, and no turn was passed in this update. */
+    int shrink = moved && dprev >= 0 && rem >= 0 && rprev >= 0 ? (rprev - dprev) - (rem - d) : 99999;
+    if (shrink != 99999 && dprev > TRK_SHORT) {
+        if (shrink >= -3 && shrink <= 3) {
+            if (++g_rem_good == TRK_REM_GOOD) logf_("tracker t=%.3f: DistanceRemaining follows the route, used for checks", now);
+            if (g_rem_good > 1000) g_rem_good = 1000;
+        }
+        else {
+            if (g_rem_good >= TRK_REM_GOOD) logf_("tracker t=%.3f: DistanceRemaining no longer follows the route, not used", now);
+            g_rem_good = 0;
+        }
+    }
+    int reliable = g_rem_good >= TRK_REM_GOOD;
+    int quiet = reliable && rem != rprev && shrink >= -3 && shrink <= 3;
+    /* a lone JUMP: undo it if the distance falls back, accept it if Apple has
+     * no more turns to send and the distance keeps falling at a driving pace */
+    if (t->pend == SIG_JUMP && moved) {
+        double fall = (double)t->pend_d0 - d, limit = 70.0 * (now - t->pend_t) + 30.0;
+        if (d <= t->pend_dprev + TRK_JITTER) {
+            if (t->hi > t->pb && t->lo <= t->pb) t->hi = t->pb;
+            trk_drop(t, now, "distance fell back, GPS jitter");
+        } else if (fall > limit) trk_drop(t, now, "distance fell too fast, range stays wide");
+        else if (last_sent && fall > 0 && d >= t->pend_dprev + TRK_JUMP) trk_commit(t, now, "jump, distance kept falling");
+        else if (d > t->pend_d0) t->pend_d0 = d;
+    }
+    if (t->pend && now - t->pend_t > TRK_WINDOW) trk_drop(t, now, "unconfirmed, range stays wide");
+    /* everything seen in this poll is one event */
+    if (moved && dprev >= 0 && d > dprev && !quiet) {
+        if (dprev <= TRK_SHORT && d - dprev >= TRK_JUMP) sig |= SIG_JUMP;
+        else if (dprev <= TRK_NEAR && d - dprev > TRK_JITTER) sig |= SIG_RISE;
+    }
+    if (reliable && dprev <= TRK_SHORT && shrink != 99999 && shrink >= 8 && shrink - d <= 80 && d - shrink <= 80)
+        sig |= SIG_GAP;
+    if (phase != t->phase) {
+        if (phase == 0 && (t->phase == 2 || t->phase == 3)) sig |= SIG_STATE;
+        t->phase = phase;
+    }
+    {
+        const char *l = obj_get(g, "RouteGuidanceManeuverCurrentList");
+        if (l && strncmp(l, t->list, sizeof t->list - 1)) {
+            if (t->list[0]) sig |= SIG_LIST;
+            snprintf(t->list, sizeof t->list, "%s", l);
+        }
+    }
+    /* A new turn, state or list change without a distance signal can still
+     * pair with the pass in a later distance update (the two PPS objects race,
+     * and Apple may send the turn a little early). An update that shows
+     * neither a pass nor both distances moving together means that turn was
+     * passed unseen: keep the range wide. */
+    if (t->pend && !(t->pend & (SIG_JUMP | SIG_RISE)) && moved && !quiet && !(sig & (SIG_JUMP | SIG_RISE | SIG_GAP)))
+        trk_drop(t, now, "turn passed without a distance jump, range stays wide");
+    /* Without a usable DistanceRemaining, only a near-simultaneous jump may
+     * pair with an earlier new turn, state or list change. */
+    if (t->pend && !(t->pend & (SIG_JUMP | SIG_RISE)) && (sig & (SIG_JUMP | SIG_RISE)) && !reliable &&
+        now - t->pend_t > TRK_RACE)
+        trk_drop(t, now, "too long before the jump, range stays wide");
+    if (news > 0) { sig |= SIG_NEW; news--; }
+    /* A new turn alone, between two updates, when the last update showed
+     * both distances moving together: Apple is announcing the next pass. The
+     * turn on screen is still Apple's current one until the next update, so
+     * the range is widened only if that update doesn't show the pass. */
+    if (moved) t->calm = quiet;
+    int defer = sig == SIG_NEW && !moved && reliable && t->calm;
+    if (sig) trk_signal(t, sig, now, d, dprev, defer);
+    for (; news > 0; news--) {               /* more new turns than one pass explains */
+        t->hi++;
+        logf_("tracker t=%.3f: extra new turn, turn %d..%d", now, t->lo, t->hi);
+    }
+    if (t->pend && !(t->pend & (SIG_JUMP | SIG_RISE)) && moved && !quiet)
+        trk_drop(t, now, "turn passed without a distance jump, range stays wide");
+    if (exact >= 0) {
+        if (t->on && (exact < t->lo || exact > t->hi) && count > 10)
+            logf_("tracker t=%.3f: list says turn %d, tracker had %d..%d", now, exact, t->lo, t->hi);
+        t->on = 1; t->lo = t->hi = exact; t->pend = t->defer = 0; t->quiet = 0;
+        return exact;
+    }
+    if (exact != AMBIGUOUS || count <= 10) return exact;   /* short routes: unchanged */
+    int v[8], n = list_digits(g, v, 8);
+    if (n <= 0) return AMBIGUOUS;
+    if (!t->on) { t->on = 1; t->lo = minimum; t->hi = top; t->pend = t->defer = 0; }
+    for (int pass = 0; pass < 2; pass++) {
+        if (t->lo < minimum) t->lo = minimum;
+        if (t->hi > top) t->hi = top;
+        while (t->lo <= t->hi && lead_digit(t->lo) != v[0]) t->lo++;
+        while (t->hi >= t->lo && lead_digit(t->hi) != v[0]) t->hi--;
+        if (t->lo <= t->hi) break;
+        logf_("tracker t=%.3f: list %s rules out every tracked turn, starting again",
+              now, obj_get(g, "RouteGuidanceManeuverCurrentList"));
+        t->lo = minimum; t->hi = top; t->pend = t->defer = 0; t->credit = 0;
+    }
+    if (t->pend && t->lo > t->pa) {         /* the list already shows the turn was passed */
+        if (!(t->pend & SIG_NEW)) { t->credit = 1; t->credit_t = now; }
+        t->pend = t->defer = 0;
+    }
+    if (t->lo != t->hi) return AMBIGUOUS;
+    for (int j = 1; j < n; j++) {
+        if (t->lo + j > top || lead_digit(t->lo + j) != v[j]) {
+            if (!t->quiet) logf_("tracker t=%.3f: list %s disagrees with turn %d, withheld", now,
+                                 obj_get(g, "RouteGuidanceManeuverCurrentList"), t->lo);
+            t->quiet = 1;
+            return AMBIGUOUS;
+        }
+    }
+    t->quiet = 0;
+    return t->lo;
+}
+
 /* Maneuver cache filled by a PPS delta subscriber thread. Apple numbers the maneuvers of a
  * route from 0 and sends a few ahead; long routes can have hundreds, so this is a ring keyed
  * by index (each entry remembers its full index). */
 #define MAXMAN 128
-typedef struct { int valid; int idx; int type; int side; int angle; int have_angle; char road[160]; uint64_t serial; } man_t;
+typedef struct { int valid; int idx; int type; int side; int angle; int have_angle; char road[160]; uint64_t serial; double at; } man_t;
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static man_t g_man[MAXMAN];
-/* Keep objects delivered since the previous guidance snapshot. A five-second
- * time window could admit the previous route's turn with the same index. */
+/* Receipt order (serial) and monotonic receipt time of every maneuver. Entries
+ * with serial <= g_route_reset belong to an earlier route. */
 static uint64_t g_serial, g_route_reset;
+/* The latest turn 0 to arrive, and the reroute watch: for KEEP_S after a
+ * route change that kept older turns, the first turn 0 to arrive marks the
+ * start of the new route and drops everything that came before it. */
+static uint64_t g_zero_serial; static double g_zero_at = -1e9, g_watch_until = -1e9;
+#define KEEP_S 5.0
 static uint64_t snapshot(void) {
     pthread_mutex_lock(&g_mu);
     uint64_t serial = g_serial;
@@ -470,8 +712,46 @@ static uint64_t snapshot(void) {
 static void route_changed_at(const char *why, uint64_t serial) {
     pthread_mutex_lock(&g_mu);
     if (serial > g_route_reset) g_route_reset = serial;
+    g_watch_until = -1e9;
     pthread_mutex_unlock(&g_mu);
-    logf_("route changed (%s): older maneuver details dropped", why);
+    logf_("route changed (%s) t=%.3f: maneuvers through #%llu dropped", why, now_s(), (unsigned long long)serial);
+}
+/* Reroute cut-off. A turn that arrives shortly before the guidance object
+ * shows the new count or destination belongs to the new route, and Apple
+ * does not send it again. So keep what arrived in the last KEEP_S seconds,
+ * as v1.1.3 did, with two guards against the old route's turn at the same
+ * index coming back:
+ *  1. Apple numbers a new route from 0. A turn 0 that arrived in that
+ *     window after the old route had moved past its own turn 0, after an
+ *     earlier change of the same reroute, or since the previous poll (the
+ *     1.1.4-dev rule) starts the new route: drop everything that arrived
+ *     before it. Any other turn 0 from before the change may be the old
+ *     route's own and is dropped.
+ *     (One reroute can show recalculating first, then a new count: a turn 0
+ *     that arrived after the first of those, with the same destination,
+ *     counts as the new route's.)
+ *  2. If no turn 0 was in the window, the first turn 0 that arrives in the
+ *     next KEEP_S seconds drops everything that arrived before it. */
+static void route_changed_recent(const char *why, double last_change, int same_trip,
+                                 uint64_t progressed, uint64_t previous) {
+    double now = now_s();
+    int marker = 0;
+    pthread_mutex_lock(&g_mu);
+    uint64_t cut = g_route_reset;
+    for (int i = 0; i < MAXMAN; i++)
+        if (g_man[i].serial > cut && g_man[i].at < now - KEEP_S) cut = g_man[i].serial;
+    int recent = same_trip && now - last_change < KEEP_S;
+    if (g_zero_serial > cut && g_zero_at >= now - KEEP_S) {
+        if (g_zero_serial > progressed || g_zero_serial > previous || (recent && g_zero_at >= last_change)) {
+            cut = g_zero_serial - 1; marker = 1;
+        }
+        else if (g_man[0].serial == g_zero_serial) g_man[0].valid = 0;
+    }
+    g_route_reset = cut;
+    g_watch_until = marker ? -1e9 : now + KEEP_S;
+    pthread_mutex_unlock(&g_mu);
+    logf_("route changed (%s) t=%.3f: kept maneuvers after #%llu%s", why, now, (unsigned long long)cut,
+          marker ? " (from the new route's turn 0)" : "");
 }
 /* A route count that conflicts with even one live cache entry cannot
  * safely rule out longer prefixes. Don't let a stale count select turn 1. */
@@ -492,6 +772,15 @@ static int man_lookup(int idx, int count, man_t *out) {
     pthread_mutex_unlock(&g_mu);
     return ok;
 }
+/* The highest Index Apple has sent for the current route (-1 if none). */
+static int man_highest(void) {
+    int high = -1;
+    pthread_mutex_lock(&g_mu);
+    for (int i = 0; i < MAXMAN; i++)
+        if (g_man[i].valid && g_man[i].serial > g_route_reset && g_man[i].idx > high) high = g_man[i].idx;
+    pthread_mutex_unlock(&g_mu);
+    return high;
+}
 
 static void cache_maneuver(const obj_t *cur) {
     int idx = index_attr(cur, "Index");
@@ -508,17 +797,28 @@ static void cache_maneuver(const obj_t *cur) {
     const char *r = obj_get(cur, "AfterManeuverRoadName");
     if (!r || !*r) r = obj_get(cur, "ManeuverDescription");
     snprintf(m.road, sizeof m.road, "%s", r ? r : "");
+    m.at = now_s();
+    int restart = 0;
     pthread_mutex_lock(&g_mu);
     man_t *old = &g_man[idx % MAXMAN];
     int changed = old->serial <= g_route_reset || old->idx != idx || old->type != m.type ||
                   old->side != m.side || old->angle != m.angle || old->have_angle != m.have_angle ||
-                  strcmp(old->road, m.road);
+                  strcmp(old->road, m.road) || !old->valid;
     m.serial = ++g_serial;
     *old = m;
+    if (idx == 0) {
+        g_zero_serial = m.serial; g_zero_at = m.at;
+        if (m.at < g_watch_until) {
+            g_route_reset = m.serial - 1;
+            g_watch_until = -1e9;
+            restart = 1;
+        }
+    }
     pthread_mutex_unlock(&g_mu);
-    if (!changed) return;
-    logf_("maneuver[%d] type=%d side=%d angle=%s road=%s", idx, m.type, m.side,
-          ang ? ang : "-", m.road);
+    if (restart) logf_("new route's turn 0 arrived t=%.3f: older maneuvers dropped", m.at);
+    if (!changed && !restart) return;
+    logf_("maneuver[%d] t=%.3f #%llu type=%d side=%d angle=%s road=%s", idx, m.at,
+          (unsigned long long)m.serial, m.type, m.side, ang ? ang : "-", m.road);
 }
 
 static void *man_thread(void *arg) {
@@ -601,7 +901,9 @@ static void run_live(int secs) {
     pthread_t th; pthread_create(&th, NULL, man_thread, NULL);
     time_t end = secs ? time(NULL) + secs : 0;
     int active = 0, visible = 0, clearing = 0, minimum = 0;
-    uint64_t previous = 0, stopped = 0;
+    uint64_t previous = 0, stopped = 0, progressed = UINT64_MAX;
+    double last_change = -1e9;
+    trk_reset(&g_trk);
     int cur_idx = -3, road_sent = 0, nc_logged = 0, lht = 1, last_arrive = 0, arrived_close = 0;
     char last_road[160] = "", last_list[160] = "";
     time_t last_sym = 0, last_txt = 0, last_dsec = 0, arrived_at = 0, trip_start = 0;
@@ -645,7 +947,7 @@ static void run_live(int secs) {
         } else if (raw_off_since) {
             route_changed_at("guidance resumed", stopped);
             raw_off_since = 0;
-            minimum = 0;
+            minimum = 0; trk_reset(&g_trk); progressed = UINT64_MAX;
         }
         /* A definite backward jump can also mark a reroute with unchanged
          * destination and count. A truncated prefix alone cannot prove one. */
@@ -655,7 +957,9 @@ static void run_live(int secs) {
             if (exact >= 0 && exact < minimum) change = "index reset";
         }
         if (change) {
-            route_changed_at(change, previous);
+            route_changed_recent(change, last_change, strcmp(change, "destination") != 0, progressed, previous);
+            progressed = UINT64_MAX;
+            last_change = now_s(); trk_reset(&g_trk);
             minimum = 0; cur_idx = -3; last_arrive = 0; sp_idx = -1; g_speed = 0;
         }
         previous = before;
@@ -666,8 +970,11 @@ static void run_live(int secs) {
         int rem = ok ? geti(&g, "DistanceRemaining", 99999) : 99999;
         int idx = -1;
         if (want) {
-            if (arrived_at && !arrived_close) minimum = 0;
+            if (arrived_at && !arrived_close) { minimum = 0; trk_reset(&g_trk); }
             idx = current_index(&g, &minimum);
+            int count = index_attr(&g, "RouteGuidanceManeuverCount");
+            int tracked = trk_step(&g_trk, &g, idx, minimum, count, man_highest(), now_s());
+            if (idx == AMBIGUOUS && count > 10) idx = tracked;
         }
         int near_end = want && last_arrive && (arrived_close || (idx >= 0 && idx == cur_idx)) &&
                        rem <= (arrived_close ? 80 : 30);
@@ -691,7 +998,7 @@ static void run_live(int secs) {
                  * inactive: start the leg here as a new trip would start, or its arrival would
                  * send no destination details */
                 logf_("next leg (destination flag was held)");
-                last_arrive = 0;
+                last_arrive = 0; trk_reset(&g_trk);
                 cur_idx = -3; road_sent = 0; nc_logged = 0; last_road[0] = 0;
                 trip_start = tnow; trip_dist0 = geti(&g, "DistanceRemaining", -1); arrival_sent = 0;
             }
@@ -721,6 +1028,7 @@ static void run_live(int secs) {
             logf_("trip state=%d -> %s", state, now_active ? "ACTIVE" : "INACTIVE");
             active = now_active;
             if (!active) minimum = 0;
+            trk_reset(&g_trk); progressed = UINT64_MAX;
             sp_idx = -1; g_speed = 0;
             cur_idx = -3; road_sent = 0; nc_logged = 0; last_road[0] = 0;
             /* (last_arrive is kept while inactive: it holds the arrival until 80 m away) */
@@ -729,6 +1037,8 @@ static void run_live(int secs) {
         if (!want) idx = -1;
         const char *list = obj_get(&g, "RouteGuidanceManeuverCurrentList");
         if (!list) list = "-";
+        if (want && progressed == UINT64_MAX && list[0] == '[' && list[1] >= '1' && list[1] <= '9')
+            progressed = before;   /* the route has moved past its turn 0 */
         int phase = geti(&g, "ManeuverState", -1);
         if (want && phase != last_phase) {
             logf_("maneuver state=%d list=%s distance=%d", phase, list, geti(&g, "DistanceToNextManeuver", -1));
@@ -812,9 +1122,9 @@ static void run_live(int secs) {
                     visible = 0; sent_idx = -1; road_sent = 0; last_arrive = 0;
                 } else last_arrive = is_arrive_type(m.type);
             } else if (!known && !nc_logged) {
-                logf_("guidance withheld: %s idx=%d list=%s count=%d minimum=%d",
+                logf_("guidance withheld: %s idx=%d list=%s count=%d minimum=%d tracker=%d..%d",
                       lookup < 0 ? "inconsistent count" : idx == AMBIGUOUS ? "ambiguous" : idx < 0 ? "invalid list" : "missing maneuver",
-                      idx, list, index_attr(&g, "RouteGuidanceManeuverCount"), minimum);
+                      idx, list, index_attr(&g, "RouteGuidanceManeuverCount"), minimum, g_trk.lo, g_trk.hi);
                 nc_logged = 1;
             }
             if (now != last_dsec) {                      /* distance/time to destination, every second */
