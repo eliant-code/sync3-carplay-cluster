@@ -63,7 +63,7 @@ To pause the mod without uninstalling it, create the file `/fs/rwdata/fmods/mods
 ## Known behaviour
 
 - **Long routes.** Fixed in v1.1.4: on routes with more than ten turns, v1.1.3 could show an earlier turn's arrow and street ([issue #3](https://github.com/eliant-code/sync3-carplay-cluster/issues/3)). v1.1.4 follows the current turn instead. If it can't tell which turn is next, it leaves the arrow blank rather than showing a wrong one. Use the CarPlay screen to verify directions.
-- **Roundabouts and delay.** Fixed in v1.1.4, using JaNeinHub's patches ([issue #2](https://github.com/eliant-code/sync3-carplay-cluster/issues/2)): roundabout exits are rounded to the directions every Ford cluster draws, and the cluster updates as soon as CarPlay does instead of up to ¾ second later.
+- **Roundabouts and delay.** Fixed in v1.1.4, reported by JaNeinHub ([issue #2](https://github.com/eliant-code/sync3-carplay-cluster/issues/2)): roundabout exits are rounded to the directions every Ford cluster draws, and the cluster updates as soon as CarPlay does instead of up to ¾ second later.
 - **Cold starts.** If navigation starts before FMods launches the bridge (about a minute after SYNC starts), several initial turns can be missing. Unplugging and replugging the phone brings them back.
 - **Hybrid cluster fix on other SYNC versions.** The "arrows instead of Apple CarPlay" fix for hybrid clusters turns on only for SYNC builds it has been checked on (3.4.21194 and EliAnt's). On other builds it stays off safely.
 - **Hybrid cluster:** the navigation sub-screen shows "Apple CarPlay" until a route starts. That's Ford's normal behaviour with CarPlay connected.
@@ -155,7 +155,7 @@ This produces `src/cpnav` and `tools/logmask`. Copy `src/cpnav` to `mod/install/
 ## Credits
 
 - Created by EliAnt.
-- JaNeinHub contributed Fiesta testing, driver analysis, roundabout and latency patches, and test resources (issues #2 and #3).
+- JaNeinHub: Fiesta testing and feedback (issues #2 and #3).
 - FMods jailbreak, FMods Tools and the installer screen program: Au{R}oN / A-TEAM ([fmods.net](https://fmods.net)).
 - The QNX GCC port: bigunclemax.
 
