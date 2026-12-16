@@ -16,6 +16,7 @@ not in this repository. They're kept for reference only. To install or report a 
 | What does the running bridge know? | [cpnav](../src/cpnav.c) | The [launcher](../mod/install/SyncMyMod/files/shell/carplay_cluster.sh) selects `/tmp/carplay_cluster.log`. Development builds log changed manoeuvres, state changes, withheld guidance, failures and sampled distances. Rotation keeps `.1`. The argument `-` disables logging. |
 | How did SYNC start the services? | [Boot survey](test-sticks/recon5_boot_autoinstall.sh) | Copies selected boot scripts, configuration, listings, mounts and process information into `boot_N/`. |
 | Which queue messages would simulated PPS input produce? | [Host simulation](../tests/live.c) | The recording McSend stub checks message order, payloads, failures and counts in memory. Its input is synthetic. |
+| How much of a long route is shown, and is anything wrong? | [Route simulator](../tests/coverage.c) | Scores shown / blank / wrong turns and cluster off/on counts for modelled routes of 8–100 turns and harder cases. A model of Apple's behaviour, not a recording. Can score any cpnav.c revision. |
 
 The two vehicle recorders follow `sloginfo -w` with a 30-second dump fallback.
 Each takes one final `guidance_last.txt` snapshot. Both expect separate cpnav
@@ -45,7 +46,8 @@ Remove locations and other personal data from reports before sharing.
   test archive and separate display video. The archive includes the mapping
   test, variant table, ARM comparison harness and contributor test patch.
 - [Host suite](../tests/run.sh) runs the [index and cache](../tests/index.c),
-  [live loop](../tests/live.c) and [projection](../tests/projection.c) tests.
+  [live loop](../tests/live.c), [projection](../tests/projection.c) and
+  [route simulator](../tests/coverage.c) tests.
   Run `sh tests/run.sh` from the repository root. Pass the unpacked contributor
   archive directory to include the original roundabout test.
 - [Build script](../src/build.sh) targets QNX 6.5 ARMv7 softfp. The bridge uses

@@ -200,3 +200,5 @@ binutils from Ubuntu source pkg building in ~/work/tc/src/binutils-2.42/objdir -
 ## v1.1.4 development
 
 See [the development record](DEVELOPMENT.md) for the issue review, experiments, cross-build results, open limitations and vehicle trial. The installer remains v1.1.3.
+- fix/long-route-tracking (host only): cpnav follows the current turn on long routes and keeps the reroute
+  window's new turns; see DEVELOPMENT.md "Long-route tracking".

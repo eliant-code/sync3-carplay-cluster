@@ -230,3 +230,101 @@ The development script gained backup collection in e6d180c.
 
 Git integrity, PNG verification, shell syntax, the host suite and JaNeinHub's
 13,718-case test passed during this audit. No vehicle scripts were run.
+
+## Long-route tracking · fix/long-route-tracking · 16 December 2026
+
+**Host simulation only.** Branched from 11e7316. No QNX build (no toolchain in
+this environment) and no vehicle results. The installer still carries v1.1.3.
+
+### Following the current turn
+
+Implements JaNeinHub's proposal from
+[#3](https://github.com/eliant-code/sync3-carplay-cluster/issues/3).
+`trk_step` in src/cpnav.c keeps a range lo..hi of turns the car can be on.
+It is consulted only when `current_index` is ambiguous and the route has more
+than ten turns, so shorter routes take exactly the old path. The truncated
+list narrows the range (first digit) and vetoes it (every further entry
+must match the first digit of the next index). Guidance is shown only when one
+turn remains and the veto passes; otherwise it is withheld as before.
+
+A pass moves the range only when two independent signals agree within six
+seconds: a distance jump (or a smaller rise near the turn) together with a
+new highest Index, a ManeuverState return to continue, a list change, or the
+route length beyond the next turn (DistanceRemaining − DistanceToNextManeuver)
+shrinking by about the new distance. A single signal only widens the range.
+A jump that falls straight back is undone as jitter. An update in which both
+distances move together is treated as movement, not a turn. DistanceRemaining
+is used only after it has tracked the next-turn distance to within 3 m for ten
+updates away from turns; otherwise those checks are off. Once Apple has sent
+the route's last turn, a jump followed by a steadily falling distance is
+accepted on its own. A new turn that arrives without a jump either pairs with
+a jump within 0.15 s (PPS race) or, with a usable DistanceRemaining, with the
+next update that shows the pass. Otherwise the range stays wide until the
+list's first digit changes (9→10, 19→20, …), which resynchronises it.
+
+### Reroute cut-off
+
+`route_changed_recent` replaces the previous-poll cut on destination, count,
+recalculating and index-reset changes. It keeps what arrived in the last five
+seconds (as v1.1.3), cut at the latest turn 0 in that window when that turn 0
+must belong to the new route: it arrived after the old route had left its own
+turn 0, since the previous poll, or after an earlier change of the same
+reroute with the same destination. Any other turn 0 from before the change is
+dropped. When no such turn 0 was in the window, the first turn 0 arriving in
+the next five seconds drops everything older. Guidance-resumed and
+object-deleted paths are unchanged. Maneuver and route-change log lines now
+carry monotonic receipt times and serials.
+
+The real reroute sequence has not been recorded. To settle it, a log of one
+real reroute and one destination change needs, with sub-second times: each
+guidance_maneuver Index as it arrives; when RouteGuidanceManeuverCount,
+DestinationName, RouteGuidanceState and the list change; whether the new
+turn 0 arrives before or after those; whether old-route turns arrive in the
+seconds before; and whether Apple resends any turn later. The new log lines
+`maneuver[i] t=… #serial` and `route changed (…) t=…` provide the first and
+the cut; the guidance object itself is still polled, so its change time is
+known only to 0.1 s.
+
+### Simulation
+
+tests/coverage.c drives `run_live` through modelled routes (14 m/s, one
+guidance update per second, first five turns sent at the start and one more
+per pass, list = first digits of [i, i+1]). Each turn has its own street name;
+any other street on screen is a wrong arrow. It reproduces the user-measured
+dev results (16 turns 9/7, 20 turns 9/11, 40 turns 7/33, 100 turns 1/99).
+Run `COVERAGE_REMAINING=exact|coarse|none ./coverage` (built by tests/run.sh)
+or build with `-DCPNAV_SRC='"other/cpnav.c"' -Isrc` to score another revision.
+
+Per-turn results (turn shown when reached / blank / wrong):
+
+| Route | 11e7316 | this branch, DistanceRemaining usable | this branch, not usable |
+|---|---|---|---|
+| 8 | 8 / 0 / 0 | 8 / 0 / 0 | 8 / 0 / 0 |
+| 10 | 10 / 0 / 0 | 10 / 0 / 0 | 10 / 0 / 0 |
+| 12 | 9 / 3 / 0 | 12 / 0 / 0 | 12 / 0 / 0 |
+| 16 | 9 / 7 / 0 | 16 / 0 / 0 | 16 / 0 / 0 |
+| 20 | 9 / 11 / 0 | 20 / 0 / 0 | 20 / 0 / 0 |
+| 25 | 8 / 17 / 0 | 25 / 0 / 0 | 25 / 0 / 0 |
+| 30 | 8 / 22 / 0 | 30 / 0 / 0 | 30 / 0 / 0 |
+| 40 | 7 / 33 / 0 | 40 / 0 / 0 | 40 / 0 / 0 |
+| 60 | 5 / 55 / 0 | 60 / 0 / 0 | 60 / 0 / 0 |
+| 100 | 1 / 99 / 0 | 100 / 0 / 0 | 100 / 0 / 0 |
+
+All required hard cases (missed distance jump, GPS spikes, stops with ±12 and
+±30 m wobble, [1,1] for turns 10–12, reroute with either order, two legs, one
+or no turns sent ahead, new turn 0.5 s early or 1.5 s late, one-entry lists,
+ManeuverState, bridge started at turn 13, everything combined) show no wrong
+arrow in either mode. Known gaps, reported by the simulator and not counted:
+two turns passed within one update while the new turn arrives 0.8 s late
+(0.8 s wrong per event); without a usable DistanceRemaining, also a turn
+passed with no jump after Apple has sent the last turn (wrong until the next
+pass), and a missed jump with a late new turn (0.8 s). tests/live.c `cutoff`
+covers the maintainer's reroute case, which 11e7316 fails.
+
+### Vehicle checks for this branch
+
+Count `trip state=1 -> ACTIVE` and `sent status ACTIVE` per route (each extra
+ACTIVE after INACTIVE is a cluster off/on, and flips the hybrid sub-screen).
+Check whether `DistanceRemaining follows the route` appears, whether `turn
+passed (jump+new turn…)` lines line up with real turns, how often `possible
+turn` and `range stays wide` appear, and the reroute ordering above.
