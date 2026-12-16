@@ -4,9 +4,6 @@
 
 Status: **beta**. Software-only: nothing on the car's hardware is added or changed.
 
-**Development branch.** The USB installer here still contains v1.1.3. See the
-[development record](docs/DEVELOPMENT.md) for the separate, unvalidated v1.1.4 work.
-
 ## Tested on real vehicles, not bench units
 
 Developed and tested by EliAnt on his own cars, in everyday driving with an iPhone over wired CarPlay:
@@ -53,6 +50,8 @@ This mod connects those parts. It turns route guidance on, then passes the direc
 
 The iPhone can be connected before or after SYNC starts. To upgrade, install the new version over the old one; there's no need to uninstall first.
 
+**Going back to an earlier version:** install that version's install stick over the current one the same way, for example [v1.1.3](https://github.com/eliant-code/sync3-carplay-cluster/releases/tag/v1.1.3). There's no need to uninstall first. It's worth keeping a v1.1.3 stick handy when you try v1.1.4.
+
 **After a SYNC software update:** reinstall FMods Tools first (FMods requires this after any SYNC update or downgrade), then reinstall this mod, because an update replaces the files the mod changes. The install stick keeps a log, `install_log.txt`, including this SYNC's software details.
 
 ## Uninstall
@@ -63,9 +62,10 @@ To pause the mod without uninstalling it, create the file `/fs/rwdata/fmods/mods
 
 ## Known behaviour
 
-- **Incorrect turns on longer routes in v1.1.3.** [JaNeinHub reported](https://github.com/eliant-code/sync3-carplay-cluster/issues/3) that the arrow and street can refer to an earlier turn even when the distance is right. The iPhone driver on 21194 and 23188 drops digits starting at manoeuvre index 10. Use the CarPlay screen to verify directions.
-- **Roundabouts and delay.** On the Fiesta, v1.1.3 sometimes showed the street without a roundabout icon, and distance updates lagged CarPlay by about ¾ second.
-- **Cold starts.** If navigation starts before FMods launches the bridge, several initial turns can be missing. JaNeinHub saw only the fifth manoeuvre available. Reconnecting the phone while parked restored the guidance feed.
+- **Long routes.** Fixed in v1.1.4: on routes with more than ten turns, v1.1.3 could show an earlier turn's arrow and street ([issue #3](https://github.com/eliant-code/sync3-carplay-cluster/issues/3)). v1.1.4 follows the current turn instead. If it can't tell which turn is next, it leaves the arrow blank rather than showing a wrong one. Use the CarPlay screen to verify directions.
+- **Roundabouts and delay.** Fixed in v1.1.4, using JaNeinHub's patches ([issue #2](https://github.com/eliant-code/sync3-carplay-cluster/issues/2)): roundabout exits are rounded to the directions every Ford cluster draws, and the cluster updates as soon as CarPlay does instead of up to ¾ second later.
+- **Cold starts.** If navigation starts before FMods launches the bridge (about a minute after SYNC starts), several initial turns can be missing. Unplugging and replugging the phone brings them back.
+- **Hybrid cluster fix on other SYNC versions.** The "arrows instead of Apple CarPlay" fix for hybrid clusters turns on only for SYNC builds it has been checked on (3.4.21194 and EliAnt's). On other builds it stays off safely.
 - **Hybrid cluster:** the navigation sub-screen shows "Apple CarPlay" until a route starts. That's Ford's normal behaviour with CarPlay connected.
 - **Arrival:** the destination flag counts down to 0.0 m and stays for about 15 seconds, or until you start the next leg of a multi-stop trip. Ford's own arrival screen (a chequered flag with no distance) isn't reproduced yet.
 
@@ -150,7 +150,7 @@ Then build the bridge and the diagnostic tool:
 PATH=$PREFIX/bin:$PATH SYSROOT=/path/to/qnx_6.5_sysroot-master sh src/build.sh
 ```
 
-This produces `src/cpnav` and `tools/logmask`. Development builds are separate from the v1.1.3 installer. Do not use the build-specific logmask tool on unverified firmware.
+This produces `src/cpnav` and `tools/logmask`. Copy `src/cpnav` to `mod/install/SyncMyMod/files/apps/cpnav` for a release. Do not use the build-specific logmask tool on unverified firmware.
 
 ## Credits
 

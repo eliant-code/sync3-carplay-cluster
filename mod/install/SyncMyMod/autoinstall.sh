@@ -1,10 +1,10 @@
 #!/bin/sh
-# CarPlay Cluster Directions v1.1.3 - FMods mod by EliAnt (installs fresh, or upgrades an earlier version in place)
+# CarPlay Cluster Directions v1.1.4 - FMods mod by EliAnt (installs fresh, or upgrades an earlier version in place)
 # Shows CarPlay turn-by-turn directions (Apple Maps, Google Maps) in the SYNC 3.4 instrument cluster.
 # Requires FMods Tools 3.4 or newer (the version it was tested with).
 MODNAME="CARPLAY_CLUSTER"
 FANCYNAME="CarPlay Cluster Directions"
-VERSION="1.1.3"
+VERSION="1.1.4"
 AUTHOR="EliAnt"
 PATH=/fs/rwdata/dev:$PATH
 SELF_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd)

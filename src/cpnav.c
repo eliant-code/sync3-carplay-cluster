@@ -27,7 +27,7 @@
 #include <time.h>
 #include <pthread.h>
 
-#define CPNAV_VERSION "1.1.4-dev"
+#define CPNAV_VERSION "1.1.4"
 
 /* Ford message-queue API (plain C exports of libNS_FrameworkUnified.so) */
 extern void *McOpenSender(const char *name);

@@ -1,5 +1,7 @@
 # EliAnt CarPlay Cluster Directions · v1.1.4-dev vehicle trial
 
+> Historical: v1.1.4 has since been released through the normal installer. The checks below still describe what to compare on a car.
+
 This separate QNX test binary comes from 4f081e8 on fix/tester-feedback-v1.1.4.
 It is for experienced testers. It is not a USB installer. The production
 installer still runs v1.1.3. Keep the normal uninstall stick available.

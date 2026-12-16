@@ -197,8 +197,12 @@ binutils from Ubuntu source pkg building in ~/work/tc/src/binutils-2.42/objdir -
 - Left out: a start-up lock against two copies starting together, and reading the last line of mods_tools.txt;
   neither can happen on the car (FMods' launcher runs once per boot; Tools 3.4 writes that file as one line).
 
-## v1.1.4 development
-
-See [the development record](DEVELOPMENT.md) for the issue review, experiments, cross-build results, open limitations and vehicle trial. The installer remains v1.1.3.
-- fix/long-route-tracking (host only): cpnav follows the current turn on long routes and keeps the reroute
-  window's new turns; see DEVELOPMENT.md "Long-route tracking".
+## v1.1.4 (2026-12-16): tester feedback (JaNeinHub #2, #3)
+- Roundabout exit direction rounded to Ford's seven 45-degree values (JaNeinHub's rule); type 19 uses 180.
+- Symbol sent on change (turn, distance, units, view) as well as once per second; 100 ms polls while guiding.
+- Long routes: turn tracker for the truncated index list; ambiguous turns left blank; 5 s reroute window.
+- Hybrid fix gated on known MM_ProjectionService size/cksum (ps_layout.h); unknown builds skip it.
+- Failed sends retried; log rotates to .1 at 500 KB; status stick collects both logs.
+- Not car-tested before release (maintainer's decision); v1.1.3 install stick is the rollback.
+  Cold-start feed restart (iap2 0x2707/0x2708) still not implemented.
+See [the development record](DEVELOPMENT.md) for the issue review, tests and cross-build.

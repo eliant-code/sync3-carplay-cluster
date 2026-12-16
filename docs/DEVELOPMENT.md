@@ -328,3 +328,16 @@ ACTIVE after INACTIVE is a cluster off/on, and flips the hybrid sub-screen).
 Check whether `DistanceRemaining follows the route` appears, whether `turn
 passed (jump+new turn…)` lines line up with real turns, how often `possible
 turn` and `range stays wide` appear, and the reroute ordering above.
+
+## Release v1.1.4 · 16 December 2026
+
+Released from fix/long-route-tracking (which contains fix/tester-feedback-v1.1.4)
+at the maintainer's direction, without a prior vehicle trial. The v1.1.3
+install stick is the documented rollback. The toolchain was rebuilt from the
+same sources (binutils 2.42 from the Ubuntu source package, bigunclemax/gcc
+a07570b, sysroot SHA-256 9f392153…c625d). Rebuilding main reproduced the
+bundled v1.1.3 cpnav byte for byte. The v1.1.4 cpnav (47,060 bytes) has
+SHA-256 `3f04e78b3a357aa2e218e8856bec9140b5c18eb5c0e63d94f173e8c8078c79f3`
+and depends only on libNS_FrameworkUnified.so and libc.so.3. Host tests in
+tests/run.sh pass. Installer, start-up script and guidance block unchanged
+apart from the version number. Cold-start feed restart remains open.
