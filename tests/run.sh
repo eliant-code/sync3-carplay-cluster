@@ -14,6 +14,12 @@ $cc $flags -Wno-unused-function tests/projection.c -o "$tmp/projection"
 test -s "$tmp/log.1"
 test "$(wc -c < "$tmp/log.1")" -lt 501000
 grep -q 'rotation test 39999 ' "$tmp/log"
+# Simulated long routes (issue #3): no wrong arrow with DistanceRemaining
+# exact, rounded or missing.
+$cc $flags -O2 tests/coverage.c -o "$tmp/coverage"
+for remaining in exact coarse none; do
+    COVERAGE_REMAINING=$remaining "$tmp/coverage" -q
+done
 sh -n tools/status-check/SyncMyMod/autoinstall.sh
 if [ "$#" -gt 0 ]; then
     # JaNeinHub's issue #2 attachment, unpacked outside the tree.
