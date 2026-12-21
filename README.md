@@ -50,7 +50,7 @@ This mod connects those parts. It turns route guidance on, then passes the direc
 
 The iPhone can be connected before or after SYNC starts. To upgrade, install the new version over the old one; there's no need to uninstall first.
 
-**Going back to an earlier version:** install that version's install stick over the current one the same way, for example [v1.1.3](https://github.com/eliant-code/sync3-carplay-cluster/releases/tag/v1.1.3). There's no need to uninstall first. It's worth keeping a v1.1.3 stick handy when you try v1.1.4.
+**Going back to an earlier version:** install that version's install stick over the current one the same way, for example [v1.1.3](https://github.com/eliant-code/sync3-carplay-cluster/releases/tag/v1.1.3). There's no need to uninstall first. It's worth keeping a v1.1.4 stick handy when you try v1.1.5.
 
 **After a SYNC software update:** reinstall FMods Tools first (FMods requires this after any SYNC update or downgrade), then reinstall this mod, because an update replaces the files the mod changes. The install stick keeps a log, `install_log.txt`, including this SYNC's software details.
 
@@ -62,10 +62,10 @@ To pause the mod without uninstalling it, create the file `/fs/rwdata/fmods/mods
 
 ## Known behaviour
 
-- **Long routes.** Fixed in v1.1.4: on routes with more than ten turns, v1.1.3 could show an earlier turn's arrow and street ([issue #3](https://github.com/eliant-code/sync3-carplay-cluster/issues/3)). v1.1.4 follows the current turn instead. If it can't tell which turn is next, it leaves the arrow blank rather than showing a wrong one. Use the CarPlay screen to verify directions.
+- **Long routes.** Fixed in v1.1.4: on routes with more than ten turns, v1.1.3 could show an earlier turn's arrow and street ([issue #3](https://github.com/eliant-code/sync3-carplay-cluster/issues/3)). v1.1.4 follows the current turn instead. If it can't tell which turn is next, it leaves the arrow blank rather than showing a wrong one. v1.1.4 did that far too often, especially after a reroute, so the cluster kept dropping back to the compass. v1.1.5 fixes that. Use the CarPlay screen to verify directions.
 - **Roundabouts and delay.** Fixed in v1.1.4, reported by JaNeinHub ([issue #2](https://github.com/eliant-code/sync3-carplay-cluster/issues/2)): roundabout exits are rounded to the directions every Ford cluster draws, and the cluster updates as soon as CarPlay does instead of up to ¾ second later.
 - **Cold starts.** If navigation starts before FMods launches the bridge (about a minute after SYNC starts), several initial turns can be missing. Unplugging and replugging the phone brings them back.
-- **Hybrid cluster fix on other SYNC versions.** The "arrows instead of Apple CarPlay" fix for hybrid clusters turns on only for SYNC builds it has been checked on (3.4.21194 and EliAnt's). On other builds it stays off safely.
+- **Hybrid cluster fix on other SYNC versions.** The "arrows instead of Apple CarPlay" fix for hybrid clusters turns on only for SYNC builds it has been checked on (3.4.21194, 3.4.23188 and EliAnt's). On other builds it stays off safely.
 - **Hybrid cluster:** the navigation sub-screen shows "Apple CarPlay" until a route starts. That's Ford's normal behaviour with CarPlay connected.
 - **Arrival:** the destination flag counts down to 0.0 m and stays for about 15 seconds, or until you start the next leg of a multi-stop trip. Ford's own arrival screen (a chequered flag with no distance) isn't reproduced yet.
 

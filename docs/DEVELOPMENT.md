@@ -341,3 +341,20 @@ SHA-256 `3f04e78b3a357aa2e218e8856bec9140b5c18eb5c0e63d94f173e8c8078c79f3`
 and depends only on libNS_FrameworkUnified.so and libc.so.3. Host tests in
 tests/run.sh pass. Installer, start-up script and guidance block unchanged
 apart from the version number. Cold-start feed restart remains open.
+
+## Release v1.1.5 · 21 December 2026
+
+Released at the maintainer's direction ("it's all beta anyway"), without a
+vehicle trial. Fixes the blank arrows a Ford Everest tester (SYNC 3.4.23188,
+nav APIM) and JaNeinHub reported for v1.1.4: the long-route tracker restarted
+over the whole route when Apple's list ran ahead of it, and after a reroute.
+Evidence and the change are in [NOTES](NOTES.md) (2026-12-21). Both cases from
+the tester's status-check log are replayed with substitute street names in
+tests/live.c (fail on v1.1.4, pass on v1.1.5). Coverage adds two 41-turn
+reroute scenarios; no wrong arrows with DistanceRemaining exact, rounded or
+missing, and one reroute case improves from 46/48 to 48/48 turns shown.
+Installer, start-up script, guidance block and status stick unchanged apart
+from the version number. The rollback is the v1.1.4 install stick. Toolchain
+rebuilt from the same sources (rebuilt main matched the v1.1.4 cpnav byte for
+byte). The v1.1.5 cpnav (48,196 bytes) has SHA-256
+`61242db445cf17912cb4170f394da62463d8e025a82f885381e3430a63da13f9`.

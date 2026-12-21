@@ -12,7 +12,7 @@ bridge event logging and host recording stubs. Identify which data is missing
 before proposing changes. Keep the inventory and development record current
 when capabilities or evidence change.
 
-v1.1.4 is released from main. Do new work on a branch off main. Keep experimental builds
+v1.1.5 is released from main. Do new work on a branch off main. Keep experimental builds
 separate from the installer. Preserve EliAnt's licence and contributor credits.
 Distinguish host tests, emulation, QNX builds and vehicle observations.
 No firmware edits, main merge, release, issue closure or public comments
