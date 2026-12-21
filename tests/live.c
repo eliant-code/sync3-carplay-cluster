@@ -286,6 +286,45 @@ static void cutoff(int n) {
 static void constant(int n) {
     if (!n) { turn(0,2,1,NULL,"Steady"); route(1,3,"[0]",500,900,"X"); }
 }
+/* Two cases from a Ford Everest log (2026-12-20, v1.1.4, 26- and 41-turn
+ * routes), with the street names replaced. Apple's list runs ahead of the
+ * turns the bridge counted, which made v1.1.4 hold the arrow back. */
+static void list_ahead(int n) {
+    char road[8];
+    if (n == 0) {
+        for (int i = 0; i <= 4; i++) { snprintf(road, sizeof road, "S%d", i); turn(i, i ? 2 : 11, 0, NULL, road); }
+        route(1, 26, "[0,1]", 16, 6000, "E");
+    }
+    if (n == 10) { turn(5, 2, 0, NULL, "S5"); route(1, 26, "[0,1]", 4, 5990, "E"); }
+    if (n == 11) { turn(6, 1, 0, NULL, "S6"); route(1, 26, "[2]", 0, 5986, "E"); }
+    if (n >= 12) route(1, 26, "[2]", 300 - (n - 12), 5980 - (n - 12), "E");
+    if (n == 40) assert(on && !strcmp(street, "S2"));   /* the turn after turn 1, not blank */
+}
+static void reroute_41(int n) {
+    char road[8];
+    if (n == 0) {                                   /* old route, on its turn 8 */
+        for (int i = 4; i <= 12; i++) { snprintf(road, sizeof road, "O%d", i); turn(i, 2, 0, NULL, road); }
+        route(1, 26, "[8]", 900, 5000, "E");
+    }
+    if (n > 0 && n < 20) route(1, 26, "[8]", 900 - n, 5000 - n, "E");
+    if (n == 10) assert(on && !strcmp(street, "O8"));
+    if (n == 20) { turn(0, 11, 0, NULL, "A0"); route(5, 26, "[8]", 880, 4980, "E"); }
+    if (n == 21) {
+        for (int i = 1; i <= 4; i++) { snprintf(road, sizeof road, "A%d", i); turn(i, 2, 0, NULL, road); }
+        route(0, 26, "[8]", 880, 4980, "E");
+    }
+    if (n == 22) {
+        for (int i = 0; i <= 4; i++) { snprintf(road, sizeof road, "N%d", i); turn(i, i ? 2 : 11, 0, NULL, road); }
+        route(3, 41, "[8]", 880, 3400, "E");
+    }
+    if (n == 23) {
+        for (int i = 8; i <= 12; i++) { snprintf(road, sizeof road, "N%d", i); turn(i, 24, 0, NULL, road); }
+        route(1, 40, "[8]", 880, 3400, "E");      /* the count changed twice in the log */
+    }
+    if (n == 24) { turn(5, 2, 0, NULL, "N5"); route(1, 41, "[1]", 296, 3396, "E"); }
+    if (n > 24) route(1, 41, "[1]", 296 - (n - 24), 3396 - (n - 24), "E");
+    if (n == 60) assert(on && !strcmp(street, "N1"));   /* the new route's turn 1, not the compass */
+}
 int main(int argc, char **argv) {
     assert(argc == 2);
     unsetenv("CPNAV_PS_PID");
@@ -301,6 +340,8 @@ int main(int argc, char **argv) {
     assert(poll_no == 36000 && symbols == 3600 && roads == 900 && dist == 3600);
     assert(ftell(g_log) < 100000);
     run(long_route, 16);
+    run(list_ahead, 5);
+    run(reroute_41, 8);
     long start = ftell(g_log);
     run(rapid, 600);
     assert(symbols == 6000 && dist == 600 && roads == 150);

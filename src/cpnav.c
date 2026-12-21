@@ -488,6 +488,7 @@ static int current_index(const obj_t *g, int *minimum) {
 #define TRK_WINDOW 6.0
 #define TRK_SETTLE 3.0
 #define TRK_RACE 0.15
+#define TRK_AHEAD 3   /* how far ahead of the tracked turns the list may move */
 /* DistanceRemaining is only used once it has tracked DistanceToNextManeuver
  * to within 3 m for this many updates away from turns (it may be rounded,
  * late or missing on some phones or firmware). Kept across routes. */
@@ -568,7 +569,7 @@ static int list_digits(const obj_t *g, int *v, int max) {
 /* Called on every guidance poll while guidance is wanted. exact is
  * current_index's answer; the tracker's own answer is used only when that is
  * AMBIGUOUS and the route has more than ten turns. */
-static int trk_step(trk_t *t, const obj_t *g, int exact, int minimum, int count, int high, double now) {
+static int trk_step(trk_t *t, const obj_t *g, int exact, int minimum, int count, int high, int fresh, double now) {
     int d = geti(g, "DistanceToNextManeuver", -1), phase = geti(g, "ManeuverState", -1);
     int rem = geti(g, "DistanceRemaining", -1), rprev = t->last_rem;
     int dprev = t->last_d, moved = d >= 0 && d != t->last_d, news = 0, sig = 0;
@@ -660,16 +661,44 @@ static int trk_step(trk_t *t, const obj_t *g, int exact, int minimum, int count,
     if (exact != AMBIGUOUS || count <= 10) return exact;   /* short routes: unchanged */
     int v[8], n = list_digits(g, v, 8);
     if (n <= 0) return AMBIGUOUS;
-    if (!t->on) { t->on = 1; t->lo = minimum; t->hi = top; t->pend = t->defer = 0; }
-    for (int pass = 0; pass < 2; pass++) {
+    /* The current turn is one Apple has already sent (it sends turns ahead;
+     * one extra allows for a turn that arrives just after its pass). */
+    int cap = top;
+    if (high >= 0 && high + 1 < cap) cap = high + 1;
+    if (!t->on) {
+        /* On a route that has just begun (route_fresh) the car is near its
+         * start, not anywhere on it: count from the first possible turn. */
+        t->on = 1; t->lo = minimum; t->hi = fresh ? minimum : cap; t->pend = t->defer = 0;
+        if (fresh) logf_("tracker t=%.3f: new route, counting from turn %d", now, minimum);
+    }
+    {
+        int olo = t->lo, ohi = t->hi;
         if (t->lo < minimum) t->lo = minimum;
-        if (t->hi > top) t->hi = top;
+        if (t->hi > cap) t->hi = cap;
         while (t->lo <= t->hi && lead_digit(t->lo) != v[0]) t->lo++;
         while (t->hi >= t->lo && lead_digit(t->hi) != v[0]) t->hi--;
-        if (t->lo <= t->hi) break;
-        logf_("tracker t=%.3f: list %s rules out every tracked turn, starting again",
-              now, obj_get(g, "RouteGuidanceManeuverCurrentList"));
-        t->lo = minimum; t->hi = top; t->pend = t->defer = 0; t->credit = 0;
+        if (t->lo > t->hi) {
+            /* The list has moved past the tracked turns (Apple's list can run a
+             * turn ahead of its distance). Take the one turn with that digit
+             * within TRK_AHEAD turns ahead; if there is none or more than one,
+             * start again over every turn Apple has sent. */
+            int a = olo < minimum ? minimum : olo, b = ohi + TRK_AHEAD, hit = -1, hits = 0;
+            if (b > cap) b = cap;
+            for (int k = a; k <= b; k++) if (lead_digit(k) == v[0]) { hit = k; hits++; }
+            if (hits == 1) {
+                t->lo = t->hi = hit;
+                logf_("tracker t=%.3f: list %s moved ahead to turn %d", now,
+                      obj_get(g, "RouteGuidanceManeuverCurrentList"), hit);
+            } else {
+                logf_("tracker t=%.3f: list %s rules out every tracked turn, starting again",
+                      now, obj_get(g, "RouteGuidanceManeuverCurrentList"));
+                t->lo = minimum; t->hi = cap;
+                while (t->lo <= t->hi && lead_digit(t->lo) != v[0]) t->lo++;
+                while (t->hi >= t->lo && lead_digit(t->hi) != v[0]) t->hi--;
+            }
+            t->pend = t->defer = 0; t->credit = 0;
+            if (t->lo > t->hi) { t->lo = minimum; t->hi = cap; return AMBIGUOUS; }
+        }
     }
     if (t->pend && t->lo > t->pa) {         /* the list already shows the turn was passed */
         if (!(t->pend & SIG_NEW)) { t->credit = 1; t->credit_t = now; }
@@ -771,6 +800,18 @@ static int man_lookup(int idx, int count, man_t *out) {
     if (e->valid && e->idx == idx && e->serial > g_route_reset) { *out = *e; ok = 1; }
     pthread_mutex_unlock(&g_mu);
     return ok;
+}
+/* Has the current route only just begun? Apple numbers every route from 0 and
+ * sends turn 0 when it starts; a turn 0 that arrived after the last route
+ * cut-off, less than FRESH_S seconds ago, marks the start. (The reroute guard
+ * may have set that turn 0 aside as possibly the old route's: it still dates
+ * the start.) */
+#define FRESH_S 30.0
+static int route_fresh(void) {
+    pthread_mutex_lock(&g_mu);
+    int fresh = g_zero_serial > g_route_reset && now_s() - g_zero_at < FRESH_S;
+    pthread_mutex_unlock(&g_mu);
+    return fresh;
 }
 /* The highest Index Apple has sent for the current route (-1 if none). */
 static int man_highest(void) {
@@ -973,7 +1014,7 @@ static void run_live(int secs) {
             if (arrived_at && !arrived_close) { minimum = 0; trk_reset(&g_trk); }
             idx = current_index(&g, &minimum);
             int count = index_attr(&g, "RouteGuidanceManeuverCount");
-            int tracked = trk_step(&g_trk, &g, idx, minimum, count, man_highest(), now_s());
+            int tracked = trk_step(&g_trk, &g, idx, minimum, count, man_highest(), route_fresh(), now_s());
             if (idx == AMBIGUOUS && count > 10) idx = tracked;
         }
         int near_end = want && last_arrive && (arrived_close || (idx >= 0 && idx == cur_idx)) &&

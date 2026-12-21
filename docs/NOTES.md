@@ -206,3 +206,18 @@ binutils from Ubuntu source pkg building in ~/work/tc/src/binutils-2.42/objdir -
 - Not car-tested before release (maintainer's decision); v1.1.3 install stick is the rollback.
   Cold-start feed restart (iap2 0x2707/0x2708) still not implemented.
 See [the development record](DEVELOPMENT.md) for the issue review, tests and cross-build.
+
+## 2026-12-21: turns held back after a reroute (Ford Everest log, v1.1.4)
+- Tester log (Everest, SYNC 3.4.23188, nav APIM; MM_ProjectionService same build as the known 610796 one):
+  turns 3-8 shown normally; blank twice, both "guidance withheld: ambiguous".
+  1. Trip start: Apple's list went [0,1] -> [2] (turn 1 was 4 m on); the tracker had 1..1, so
+     "list [2] rules out every tracked turn" restarted it over 2..25.
+  2. Reroute to a 41-turn route: count changed twice, the reroute guard set turn 0 aside, the
+     tracker restarted over 1..19 on list [1] and stayed blank for 1+ min with turn 1 cached.
+  Apple sent the new route's turns 0-4, then 8-12, then 5.
+- Fix (host-tested only): a restarted tracker on a route whose turn 0 arrived < 30 s ago counts from
+  the start; a list that runs up to 3 turns past the tracked range takes the one matching turn there;
+  every range is capped at the highest turn Apple has sent + 1. Both log cases are in tests/live.c
+  (fail on v1.1.4, pass now); coverage adds two 41-turn reroute scenarios; no wrong arrows in any run.
+- Still open: right after a reroute the guidance object can keep the old route's list for one
+  update ([8] in the log), read as the new route's turn 8 for about 0.1 s.

@@ -92,6 +92,7 @@ typedef struct {
     int reroute_at;  /* Apple reroutes when this turn becomes current */
     int reroute_n;   /* the new route's turns */
     int turns_first; /* on a reroute, the new turns arrive 0.4 s before the guidance changes */
+    int skip0;       /* on a reroute, the new route's turn 0 is where the car is: Apple goes straight to turn 1 */
     int leg2;        /* a second leg with this many turns */
     int late;        /* the bridge sees nothing until this turn is current */
     int known_gap;   /* a combination the bridge is known not to catch: reported, not required */
@@ -244,6 +245,7 @@ static void world(void) {
         route_no = 1;
         new_route(S->reroute_n, 0);
         for (int k = 0; k < n; k++) pos[k] += base;
+        if (S->skip0) pos[0] = base;
         x = base;
         if (S->turns_first) {            /* new turns now, guidance 0.4 s later */
             while (sent < S->ahead && sent + 1 < n) send_turn(++sent);
@@ -354,6 +356,10 @@ int main(int argc, char **argv) {
         {.name = "list [1,1] for turns 10-12", .n = 13, .ahead = 4},
         {.name = "reroute at 25, guidance first", .n = 40, .ahead = 4, .reroute_at = 25, .reroute_n = 30},
         {.name = "reroute at 25, turns first", .n = 40, .ahead = 4, .reroute_at = 25, .reroute_n = 30, .turns_first = 1},
+        /* the Ford Everest log (2026-12-20): a reroute to a 41-turn route whose turn 0 was
+         * already behind the car; Apple's list went straight to [1] */
+        {.name = "reroute to 41 turns, past turn 0", .n = 26, .ahead = 4, .reroute_at = 8, .reroute_n = 41, .skip0 = 1},
+        {.name = "same, turns first", .n = 26, .ahead = 4, .reroute_at = 8, .reroute_n = 41, .skip0 = 1, .turns_first = 1},
         {.name = "two legs, 15 + 20 turns", .n = 15, .ahead = 4, .leg2 = 20},
         {.name = "1 turn sent ahead", .n = 40, .ahead = 1},
         {.name = "no turns sent ahead", .n = 40, .ahead = 0},
