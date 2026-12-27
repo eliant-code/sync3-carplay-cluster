@@ -221,3 +221,14 @@ See [the development record](DEVELOPMENT.md) for the issue review, tests and cro
   (fail on v1.1.4, pass now); coverage adds two 41-turn reroute scenarios; no wrong arrows in any run.
 - Still open: right after a reroute the guidance object can keep the old route's list for one
   update ([8] in the log), read as the new route's turn 8 for about 0.1 s.
+
+## v1.1.6 (2026-12-27): close-up view in feet and yards (Muffles79, issue #6)
+- The close-up (centre view + name) was only switched on for metres (unit code 5 -> 4). In feet and yards the
+  bridge always sent code 7, so US cars never got it. Muffles79 found that code 6 is the feet version of the close-up:
+  code 4 also opened the view but labelled the distance in metres.
+- Same trigger as metres (30 s before the turn, 400 m to 1 km, latched per maneuver); value still feet / 5.
+  While Apple shows miles the close-up waits; it starts once Apple switches to feet.
+- Evidence: Muffles79's own build of the same change, road-tested on a 2023 Bronco Sport (US, 3.4.23188, nav, Apple
+  Maps, wireless adapter). The v1.1.6 binary itself is host-tested only. Yards untested on any car.
+- Also reported there, cause unknown: first guidance sometimes slow after a SYNC restart; steering-wheel voice
+  control lost for a while during the first experimental build (code 4), fine in the code 6 test.

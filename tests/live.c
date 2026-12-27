@@ -166,6 +166,25 @@ static void latency(int n) {
     case 14: assert(on && sym[0x1d] == 9 && !strcmp(street,"Fork")); break;
     }
 }
+/* A US route: miles, then feet. The close-up starts under 400 m, holds until the
+ * turn and is off again for the next turn (issue #6). */
+static void us_route(int d, const char *list, int unit, const char *disp) {
+    char t[128];
+    route(1,3,list,d,d+2000,"US");
+    snprintf(t, sizeof t, "DistanceToNextManeuverDisplayUnits:n:%d\n"
+             "DistanceToNextManeuverDisplayStr::%s\n", unit, disp);
+    strcat(guidance, t);
+}
+static void imperial(int n) {
+    switch (n) {
+    case 0: turn(0,2,0,NULL,"First"); turn(1,1,0,NULL,"Second"); us_route(800,"[0]",1,"0.5"); break;
+    case 1: assert(on && sym[0x28] && sym[0x29] == 3 && sym[0x2a] == 5); us_route(405,"[0]",4,"1300"); break;
+    case 2: assert(sym[0x29] == 7); us_route(396,"[0]",4,"1300"); break;
+    case 3: assert(sym[0x29] == 6 && !strcmp(street,"First")); us_route(30,"[0]",4,"100"); break;
+    case 4: assert(sym[0x29] == 6 && sym[0x2a] == 20); us_route(900,"[1]",4,"2950"); break;
+    case 5: assert(sym[0x29] == 7 && !strcmp(street,"Second")); break;
+    }
+}
 static void cold(int n) {
     switch (n) {
     case 0: turn(4,2,0,NULL,"Later"); route(1,5,"[0]",100,800,"X"); break;
@@ -211,10 +230,23 @@ static void views(void) {
         assert(map_maneuver(30,side,-180,1).dir == (side ? 0xa0 : 0x60));
     }
     sym_t s = map_maneuver(2,0,0,0);
-    assert(!send_symbol(&s,100,apple_units_to_google(4),300,0));
-    assert(sym[0x28] && sym[0x29] == 7 && sym[0x2a] == 60);
-    assert(!send_symbol(&s,100,apple_units_to_google(3),100,0));
-    assert(sym[0x28] && sym[0x29] == 7 && sym[0x2a] == 60);
+    /* feet and yards (sent as feet / 5): code 7 far out, 6 for the close-up (issue #6) */
+    for (int yards = 0; yards < 2; yards++) {
+        int gu = apple_units_to_google(yards ? 3 : 4);
+        g_approach = 0; g_speed = 0;
+        assert(!send_symbol(&s,400,gu,yards ? 400 : 1200,0));
+        assert(sym[0x28] && sym[0x29] == 7 && sym[0x2a] == 240 && !g_approach);
+        assert(!send_symbol(&s,399,gu,yards ? 400 : 1200,0));
+        assert(sym[0x28] && sym[0x29] == 6 && sym[0x2a] == 240 && g_approach);
+        assert(!send_symbol(&s,100,gu,yards ? 100 : 300,0));
+        assert(sym[0x28] && sym[0x29] == 6 && sym[0x2a] == 60);
+        assert(!send_symbol(&s,410,gu,yards ? 400 : 1200,0));
+        assert(sym[0x29] == 6);                     /* latched for this maneuver */
+    }
+    /* miles don't start the close-up */
+    g_approach = 0;
+    assert(!send_symbol(&s,390,apple_units_to_google(1),0.2,0));
+    assert(sym[0x28] && sym[0x29] == 3 && sym[0x2a] == 2 && !g_approach);
     assert(!send_symbol(&s,1500,apple_units_to_google(0),1.5,0));
     assert(!sym[0x28] && sym[0x29] == 1 && sym[0x2a] == 15);
     on = 0;
@@ -332,6 +364,7 @@ int main(int argc, char **argv) {
     views();
     run(ambiguity, 2);
     run(latency, 2);
+    run(imperial, 2);
     run(cold, 16);
     run(legs, 18);
     run(missing, 2);

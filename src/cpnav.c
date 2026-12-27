@@ -27,7 +27,7 @@
 #include <time.h>
 #include <pthread.h>
 
-#define CPNAV_VERSION "1.1.5"
+#define CPNAV_VERSION "1.1.6"
 
 /* Ford message-queue API (plain C exports of libNS_FrameworkUnified.so) */
 extern void *McOpenSender(const char *name);
@@ -263,7 +263,8 @@ typedef struct {
 
 /* Close-up (centre) view: Ford nav switches about 30 s before the turn (400 m in town,
  * ~700 m on faster roads). g_speed is estimated from the falling distance; the switch is
- * latched per maneuver so it doesn't flicker if you slow down. */
+ * latched per maneuver so it doesn't flicker if you slow down. It works in metres and in
+ * feet/yards; km and miles are only shown further out. */
 static double g_speed = 0; static int g_approach = 0;
 static double now_s(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec + ts.tv_nsec / 1e9; }
 static uint64_t approach_dist(void) {
@@ -272,6 +273,7 @@ static uint64_t approach_dist(void) {
     if (d > 1000) d = 1000;
     return (uint64_t)d;
 }
+static int short_unit(int gunit) { return gunit == 1 || gunit == 6 || gunit == 7; }   /* m, ft, yd */
 static int send_symbol(const sym_t *s, uint64_t dist_m, int gunit, double disp, int report) {
     proj_keepalive();
     uint8_t m[MSG_LEN]; memset(m, 0, sizeof m);
@@ -284,11 +286,15 @@ static int send_symbol(const sym_t *s, uint64_t dist_m, int gunit, double disp, 
     /* units, replicating MM_GalService's conversion */
     long e3 = (long)(disp * 1000.0 + 0.5);
     uint8_t ucode; uint16_t val;
-    if (gunit == 6 || gunit == 7) { ucode = 7; val = (uint16_t)(e3 / 5000); if (gunit == 7) val = (uint16_t)(val * 3); }
+    if (short_unit(gunit) && dist_m < approach_dist()) g_approach = 1;
+    if (gunit == 6 || gunit == 7) {
+        ucode = g_approach ? 6 : 7;                 /* 6 = close-up in feet (Muffles79, issue #6) */
+        val = (uint16_t)(e3 / 5000);
+        if (gunit == 7) val = (uint16_t)(val * 3);
+    }
     else if (gunit == 4 || gunit == 5) { ucode = 3; val = (uint16_t)(e3 / 100); }
     else if (gunit == 2 || gunit == 3) { ucode = 1; val = (uint16_t)(e3 / 100); }
     else {
-        if (dist_m < approach_dist()) g_approach = 1;
         ucode = g_approach ? 4 : 5;                 /* Ford nav: 4 = close-up (centre view + name) */
         val = (uint16_t)(e3 / 5000);
     }
@@ -1130,7 +1136,7 @@ static void run_live(int secs) {
                 lht = (m.side == 1);
                 int turn = idx != sent_idx || m.type != sent_type || m.side != sent_side ||
                            m.angle != sent_angle || m.have_angle != sent_have;
-                int close = gu == 1 && !g_approach && d < approach_dist();
+                int close = short_unit(gu) && !g_approach && d < approach_dist();
                 int distance = d != sent_d || disp != sent_disp;
                 int road = !road_sent || strcmp(m.road, last_road);
                 int failed = 0;

@@ -40,7 +40,7 @@ This mod connects those parts. It turns route guidance on, then passes the direc
 - SYNC 3.4, jailbroken with **FMods** (Jailbreak + FMods USB Installer), and **FMods Tools 3.4 or newer**, the version it was tested with. The mod uses the Tools' start-up launcher and installer screen program. With older Tools the installer stops and says so, without changing anything.
 - A car with factory navigation, or a cluster configured for turn-by-turn display. The non-navigation Fiesta needed the cluster setting enabled in FORScan. Other non-navigation configurations may need additional setup.
 - An iPhone on wired CarPlay, or through an aftermarket wireless CarPlay dongle. Dongles are untested so far: they'll work only if the dongle passes CarPlay's route guidance through to SYNC. Reports welcome.
-- Metric units are tested; miles/feet are untested.
+- Metric or imperial units. Miles and feet are confirmed by testers in North America. The close-up view in feet is new in v1.1.6.
 
 ## Install
 
@@ -50,7 +50,7 @@ This mod connects those parts. It turns route guidance on, then passes the direc
 
 The iPhone can be connected before or after SYNC starts. To upgrade, install the new version over the old one; there's no need to uninstall first.
 
-**Going back to an earlier version:** install that version's install stick over the current one the same way, for example [v1.1.3](https://github.com/eliant-code/sync3-carplay-cluster/releases/tag/v1.1.3). There's no need to uninstall first. It's worth keeping a v1.1.4 stick handy when you try v1.1.5.
+**Going back to an earlier version:** install that version's install stick over the current one the same way, for example [v1.1.3](https://github.com/eliant-code/sync3-carplay-cluster/releases/tag/v1.1.3). There's no need to uninstall first. It's worth keeping a v1.1.5 stick handy when you try v1.1.6.
 
 **After a SYNC software update:** reinstall FMods Tools first (FMods requires this after any SYNC update or downgrade), then reinstall this mod, because an update replaces the files the mod changes. The install stick keeps a log, `install_log.txt`, including this SYNC's software details.
 
@@ -63,6 +63,7 @@ To pause the mod without uninstalling it, create the file `/fs/rwdata/fmods/mods
 ## Known behaviour
 
 - **Long routes.** Fixed in v1.1.4: on routes with more than ten turns, v1.1.3 could show an earlier turn's arrow and street ([issue #3](https://github.com/eliant-code/sync3-carplay-cluster/issues/3)). v1.1.4 follows the current turn instead. If it can't tell which turn is next, it leaves the arrow blank rather than showing a wrong one. v1.1.4 did that far too often, especially after a reroute, so the cluster kept dropping back to the compass. v1.1.5 fixes that. Use the CarPlay screen to verify directions.
+- **Close-up view in feet.** Up to v1.1.5 the enlarged view before each turn only appeared with metric units. v1.1.6 adds it for feet and yards, with a fix by Muffles79, who tested it on a US 2023 Bronco Sport with SYNC 3.4.23188 ([issue #6](https://github.com/eliant-code/sync3-carplay-cluster/issues/6)). Yards are untested.
 - **Roundabouts and delay.** Fixed in v1.1.4, reported by JaNeinHub ([issue #2](https://github.com/eliant-code/sync3-carplay-cluster/issues/2)): roundabout exits are rounded to the directions every Ford cluster draws, and the cluster updates as soon as CarPlay does instead of up to ¾ second later.
 - **Cold starts.** If navigation starts before FMods launches the bridge (about a minute after SYNC starts), several initial turns can be missing. Unplugging and replugging the phone brings them back.
 - **Hybrid cluster fix on other SYNC versions.** The "arrows instead of Apple CarPlay" fix for hybrid clusters turns on only for SYNC builds it has been checked on (3.4.21194, 3.4.23188 and EliAnt's). On other builds it stays off safely.
@@ -98,7 +99,7 @@ This project is not affiliated with, endorsed by or supported by Ford, Apple, Go
    - **Ford navigation's own route:** distance and time to destination, and "route ended". Android Auto's route can't carry these.
 3. **Hybrid clusters.** The hybrid cluster only shows the arrows when SYNC reports Android Auto's projection-navigation status; with CarPlay's it shows "Apple CarPlay". While guiding, the bridge reports Android Auto's status, and when guidance ends it puts back exactly the status SYNC last sent, which it reads (read-only) from SYNC's projection service. If it can't read a valid one, it leaves the status alone.
 4. **Match Ford navigation's behaviour.** A recording of Ford's navigation talking to the cluster showed what the bridge copies:
-   - As you approach a turn (from about 400 m in town, further out on faster roads), Ford switches the distance unit code from 5 to 4. That's what brings up the close-up view with the street name. The bridge does it about 30 seconds before the turn, based on your speed (400 m to 1 km).
+   - As you approach a turn (from about 400 m in town, further out on faster roads), Ford switches the distance unit code from 5 to 4 (for feet, the bridge switches from 7 to 6). That's what brings up the close-up view with the street name. The bridge does it about 30 seconds before the turn, based on your speed (400 m to 1 km).
    - Ford sends the next street every 4 seconds, sends the current street blank, and sends the destination details once, on arrival.
 
 Full reverse-engineering notes are in [`docs/NOTES.md`](docs/NOTES.md).
@@ -156,6 +157,7 @@ This produces `src/cpnav` and `tools/logmask`. Copy `src/cpnav` to `mod/install/
 
 - Created by EliAnt.
 - JaNeinHub: Fiesta testing and feedback (issues #2 and #3).
+- Muffles79: the close-up view fix for feet, and Bronco Sport testing (issue #6).
 - FMods jailbreak, FMods Tools and the installer screen program: Au{R}oN / A-TEAM ([fmods.net](https://fmods.net)).
 - The QNX GCC port: bigunclemax.
 

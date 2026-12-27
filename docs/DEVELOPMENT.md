@@ -358,3 +358,15 @@ from the version number. The rollback is the v1.1.4 install stick. Toolchain
 rebuilt from the same sources (rebuilt main matched the v1.1.4 cpnav byte for
 byte). The v1.1.5 cpnav (48,196 bytes) has SHA-256
 `61242db445cf17912cb4170f394da62463d8e025a82f885381e3430a63da13f9`.
+
+## v1.1.6 · 27 December 2026
+
+Adds the close-up view in feet and yards, from Muffles79's fix in
+[#6](https://github.com/eliant-code/sync3-carplay-cluster/issues/6). Evidence is in
+[NOTES](NOTES.md) (v1.1.6). New cases in tests/live.c fail on v1.1.5 and pass now;
+the metric checks are unchanged. Host-tested only; the contributor road-tested
+their own build of the same change. Installer, start-up script, guidance block
+and status stick unchanged apart from the version number. The rollback is the
+v1.1.5 install stick. The rebuilt toolchain reproduced the v1.1.5 cpnav byte for
+byte. The v1.1.6 cpnav (48,276 bytes) has SHA-256
+`8564027355d904a687cd915cd1f08ccc8fd6b7a1541faec9469486dc38359f1a`.
