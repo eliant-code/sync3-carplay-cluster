@@ -370,3 +370,23 @@ and status stick unchanged apart from the version number. The rollback is the
 v1.1.5 install stick. The rebuilt toolchain reproduced the v1.1.5 cpnav byte for
 byte. The v1.1.6 cpnav (48,276 bytes) has SHA-256
 `8564027355d904a687cd915cd1f08ccc8fd6b7a1541faec9469486dc38359f1a`.
+
+## UTF-8 guidance names and localized distances
+
+Fed the same synthetic PPS through the host live loop and captured the
+0x500A road field with the McSend stub. Both builds preserved the 20 bytes
+of “中山南路（G2）”. With “G2” followed by 60 copies of “路”, main sent 159
+bytes ending in a lone 0xE8, while the development build preserved all 182
+bytes. The input deliberately stresses the bridge independently of the
+phone's negotiated limits. No application-specific filtering was found.
+
+Road names, maneuver descriptions and destinations now keep complete UTF-8
+code points within the 255-byte GAL text limit. Malformed bytes become '?'.
+The two PPS objects and the 128-entry cache use about 20 KiB more static
+storage. Display text without a leading number falls back to the raw
+distance in the indicated unit. Without a recognized unit, use metres.
+
+Host coverage includes Chinese names, description fallback, four-byte
+characters, arrival, malformed bytes and localized distances. Independent
+live simulations reset their route history. No QNX build, emulation or
+vehicle verification. The installer and iAP2 settings are unchanged.
