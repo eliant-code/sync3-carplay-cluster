@@ -232,10 +232,38 @@ static int send_status(int active) {
     return rc;
 }
 
+/* GAL names are 256 bytes including NUL. QNX may run in the C locale.
+ * Keep complete Unicode scalars and mark malformed input with ASCII '?'. */
+#define NAME_BYTES 256
+static void copy_name(char *out, const char *text) {
+    const unsigned char *p = (const unsigned char *)(text ? text : "");
+    size_t used = 0;
+    while (*p && used < NAME_BYTES - 1) {
+        unsigned c = *p;
+        size_t n = 0;
+        if (c < 0x80) n = 1;
+        else if (c >= 0xc2 && c <= 0xdf) n = 2;
+        else if (c >= 0xe0 && c <= 0xef) n = 3;
+        else if (c >= 0xf0 && c <= 0xf4) n = 4;
+        for (size_t i = 1; i < n; i++) {
+            if ((p[i] & 0xc0) != 0x80) { n = 0; break; }
+        }
+        /* Exclude overlong sequences, surrogates and values above U+10FFFF. */
+        if ((c == 0xe0 && p[1] < 0xa0) || (c == 0xed && p[1] >= 0xa0) ||
+            (c == 0xf0 && p[1] < 0x90) || (c == 0xf4 && p[1] >= 0x90)) n = 0;
+        if (!n) { out[used++] = '?'; p++; continue; }
+        if (used + n >= NAME_BYTES) break;
+        memcpy(out + used, p, n);
+        used += n;
+        p += n;
+    }
+    out[used] = 0;
+}
+
 static int send_road(const char *road) {
     uint8_t m[MSG_LEN]; memset(m, 0, sizeof m);
     put32(m, 0x500A);
-    strncpy((char *)m + 8, road ? road : "", 255);
+    copy_name((char *)m + 8, road);
     return send_msg(m, "road");
 }
 
@@ -246,7 +274,7 @@ static int send_road(const char *road) {
 static void send_dest(const char *name, uint32_t dist_m, uint32_t secs) {
     uint8_t m[MSG_LEN]; memset(m, 0, sizeof m);
     put32(m, 0x5007);
-    strncpy((char *)m + 8, name ? name : "", 255);
+    copy_name((char *)m + 8, name);
     memcpy(m + 8 + 0x100, &dist_m, 4);
     memcpy(m + 8 + 0x104, &secs, 4);
     send_msg(m, "destination");
@@ -284,7 +312,7 @@ static int send_symbol(const sym_t *s, uint64_t dist_m, int gunit, double disp, 
     m[0x1c] = s->exitb; m[0x1d] = s->kind;
     memcpy(m + 0x24, &s->side, 4);
     /* units, replicating MM_GalService's conversion */
-    long e3 = (long)(disp * 1000.0 + 0.5);
+    uint64_t e3 = (uint64_t)(disp * 1000.0 + 0.5);
     uint8_t ucode; uint16_t val;
     if (short_unit(gunit) && dist_m < approach_dist()) g_approach = 1;
     if (gunit == 6 || gunit == 7) {
@@ -348,7 +376,7 @@ static int is_arrive_type(int t) { return t == 10 || t == 12 || t == 24 || t == 
 
 /* ---------- PPS helpers ---------- */
 #define MAXKV 40
-typedef struct { char k[48]; char v[160]; } kv_t;
+typedef struct { char k[48]; char v[NAME_BYTES]; } kv_t;
 typedef struct { int n; kv_t kv[MAXKV]; } obj_t;
 
 static const char *obj_get(const obj_t *o, const char *k) {
@@ -356,8 +384,19 @@ static const char *obj_get(const obj_t *o, const char *k) {
     return NULL;
 }
 static void obj_set(obj_t *o, const char *k, const char *v) {
-    for (int i = 0; i < o->n; i++) if (!strcmp(o->kv[i].k, k)) { snprintf(o->kv[i].v, sizeof o->kv[i].v, "%s", v); return; }
-    if (o->n < MAXKV) { snprintf(o->kv[o->n].k, 48, "%s", k); snprintf(o->kv[o->n].v, 160, "%s", v); o->n++; }
+    int i = 0;
+    while (i < o->n && strcmp(o->kv[i].k, k)) i++;
+    if (i == MAXKV) return;
+    kv_t *kv = &o->kv[i];
+    if (i == o->n) {
+        snprintf(kv->k, sizeof kv->k, "%s", k);
+        o->n++;
+    }
+    if (!strcmp(k, "AfterManeuverRoadName") || !strcmp(k, "ManeuverDescription") ||
+        !strcmp(k, "DestinationName"))
+        copy_name(kv->v, v);
+    else
+        snprintf(kv->v, 160, "%s", v); /* preserve the existing limit for non-name fields */
 }
 static void obj_del(obj_t *o, const char *k) {
     for (int i = 0; i < o->n; i++) if (!strcmp(o->kv[i].k, k)) { o->kv[i] = o->kv[--o->n]; return; }
@@ -391,10 +430,20 @@ static int read_obj(const char *path, obj_t *o) {
 }
 static int geti(const obj_t *o, const char *k, int def) { const char *v = obj_get(o, k); return v ? atoi(v) : def; }
 /* Display strings may use a decimal comma ("1,3") depending on the iPhone's region. */
-static double getdisp(const char *s) {
-    char t[32]; snprintf(t, sizeof t, "%s", s);
+static double getdisp(const char *s, int unit, uint64_t metres) {
+    char t[32], *end;
+    snprintf(t, sizeof t, "%s", s ? s : "");
     for (char *p = t; *p; p++) if (*p == ',') *p = '.';
-    return atof(t);
+    double value = strtod(t, &end);
+    if (end != t && value >= 0 && value <= UINT32_MAX) return value;
+    /* Missing display text or a localized prefix such as "约": raw PPS is metres. */
+    switch (unit) {
+    case 2: return metres / 1000.0;
+    case 4: return metres / 1609.344;
+    case 6: return metres / 0.3048;
+    case 7: return metres / 0.9144;
+    default: return (double)metres;
+    }
 }
 /* JaNeinHub, issue #3: on 21194 and 23188 the list prints only the
  * first decimal digit of each uint16 index. The individual Index is intact.
@@ -727,7 +776,7 @@ static int trk_step(trk_t *t, const obj_t *g, int exact, int minimum, int count,
  * route from 0 and sends a few ahead; long routes can have hundreds, so this is a ring keyed
  * by index (each entry remembers its full index). */
 #define MAXMAN 128
-typedef struct { int valid; int idx; int type; int side; int angle; int have_angle; char road[160]; uint64_t serial; double at; } man_t;
+typedef struct { int valid; int idx; int type; int side; int angle; int have_angle; char road[NAME_BYTES]; uint64_t serial; double at; } man_t;
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static man_t g_man[MAXMAN];
 /* Receipt order (serial) and monotonic receipt time of every maneuver. Entries
@@ -952,7 +1001,7 @@ static void run_live(int secs) {
     double last_change = -1e9;
     trk_reset(&g_trk);
     int cur_idx = -3, road_sent = 0, nc_logged = 0, lht = 1, last_arrive = 0, arrived_close = 0;
-    char last_road[160] = "", last_list[160] = "";
+    char last_road[NAME_BYTES] = "", last_list[160] = "";
     time_t last_sym = 0, last_txt = 0, last_dsec = 0, arrived_at = 0, trip_start = 0;
     uint64_t sent_d = (uint64_t)-1;
     double sent_disp = -1.0;
@@ -961,7 +1010,7 @@ static void run_live(int secs) {
     double last_sample = -1;
     time_t raw_off_since = 0;
     long trip_dist0 = -1; int arrival_sent = 0;
-    static char last_dst_rc[160] = ""; int last_cnt = -1, last_state = -1;
+    static char last_dst_rc[NAME_BYTES] = ""; int last_cnt = -1, last_state = -1;
     int last_phase = -1;
     int sp_idx = -1; uint64_t sp_d = 0; double sp_t = 0;
     while (!end || time(NULL) < end) {
@@ -1131,8 +1180,10 @@ static void run_live(int secs) {
                     }
                 }
                 const char *ds = obj_get(&g, "DistanceToNextManeuverDisplayStr");
-                int gu = apple_units_to_google(geti(&g, "DistanceToNextManeuverDisplayUnits", 2));
-                double disp = ds ? getdisp(ds) : (double)d;
+                int units = index_attr(&g, "DistanceToNextManeuverDisplayUnits");
+                int gu = apple_units_to_google(units);
+                if (units < 0 || units > 4) ds = NULL; /* use raw metres */
+                double disp = getdisp(ds, gu, d);
                 lht = (m.side == 1);
                 int turn = idx != sent_idx || m.type != sent_type || m.side != sent_side ||
                            m.angle != sent_angle || m.have_angle != sent_have;
