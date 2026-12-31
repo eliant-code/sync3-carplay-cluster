@@ -27,7 +27,7 @@
 #include <time.h>
 #include <pthread.h>
 
-#define CPNAV_VERSION "1.1.6-utf8-dev"
+#define CPNAV_VERSION "1.1.6"
 
 /* Ford message-queue API (plain C exports of libNS_FrameworkUnified.so) */
 extern void *McOpenSender(const char *name);
@@ -1010,7 +1010,7 @@ static void run_live(int secs) {
     double last_sample = -1;
     time_t raw_off_since = 0;
     long trip_dist0 = -1; int arrival_sent = 0;
-    char last_dst_rc[NAME_BYTES] = ""; int last_cnt = -1, last_state = -1;
+    static char last_dst_rc[NAME_BYTES] = ""; int last_cnt = -1, last_state = -1;
     int last_phase = -1;
     int sp_idx = -1; uint64_t sp_d = 0; double sp_t = 0;
     while (!end || time(NULL) < end) {
