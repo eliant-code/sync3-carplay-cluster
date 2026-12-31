@@ -61,7 +61,7 @@ static int test_create(pthread_t *t, const pthread_attr_t *a, void *(*fn)(void *
 
 static int on, starts, stops, roads, symbols, dest, dist, ended, failed, fail_id;
 static uint8_t sym[MSG_LEN];
-static char street[256];
+static char street[256], destination[256];
 static uint64_t remaining;
 static unsigned seconds;
 void *McOpenSender(const char *name) { return (void *)name; }
@@ -85,8 +85,14 @@ int McSend(void *h, const char *src, unsigned cmd, unsigned len, const void *dat
         if (on) starts++; else stops++;
         break;
     case 0x5009: assert(on); symbols++; memcpy(sym, p, sizeof sym); break;
-    case 0x500a: assert(on); roads++; strcpy(street, (const char *)p+8); break;
-    case 0x5007: dest++; break;
+    case 0x500a:
+        assert(on && p[8 + 255] == 0);
+        memcpy(street, p + 8, sizeof street);
+        roads++; break;
+    case 0x5007:
+        assert(p[8 + 255] == 0);
+        memcpy(destination, p + 8, sizeof destination);
+        dest++; break;
     default: assert(0);
     }
     return 0;
@@ -111,10 +117,67 @@ static void run(void (*scenario)(int), int duration) {
     assert(!on);
     starts = stops = roads = symbols = dest = dist = ended = failed = poll_no = ms = 0;
     memset(g_man, 0, sizeof g_man);
+    g_serial = g_route_reset = g_zero_serial = 0;
+    g_zero_at = g_watch_until = -1e9;
+    g_speed = g_approach = 0;
     feed = scenario;
     run_live(duration);
     assert(!on && !fail_id);
 }
+/* Synthetic standard CarPlay PPS, no assumption about a particular app version. */
+static void utf8_route(int n) {
+    static char name[256];
+    switch (n) {
+    case 0:
+        strcpy(name, "G2");
+        for (int i = 0; i < 62; i++) strcat(name, "路");
+        strcat(name, "𠮷");
+        assert(strlen(name) == 192);
+        turn(0,2,0,NULL,name);
+        route(1,2,"[0]",1300,1800,name);
+        strcat(guidance, "DistanceToNextManeuverDisplayUnits:n:0\n"
+                         "DistanceToNextManeuverDisplayStr::约1.3公里\n");
+        break;
+    case 1:
+        assert(on && !strcmp(street,name) && sym[0x29] == 1 && sym[0x2a] == 13);
+        route(1,2,"[0]",300,800,name);
+        strcat(guidance, "DistanceToNextManeuverDisplayUnits:n:2\nDistanceToNextManeuverDisplayStr::300米\n");
+        break;
+    case 2: {
+        assert(roads == 1 && sym[0x29] == 4 && sym[0x2a] == 60);
+        obj_t o = {0};
+        char text[] = "Index:n:1\nManeuverType:n:2\nAfterManeuverRoadName::\n"
+                      "ManeuverDescription::向右转：人民路（东）\n";
+        assert(obj_apply(&o,text) == 4);
+        cache_maneuver(&o);
+        route(1,2,"[1]",200,200,name);
+        strcat(guidance, "DistanceToNextManeuverDisplayStr::0.2公里\n");
+        break;
+    }
+    case 3:
+        assert(!strcmp(street,"向右转：人民路（东）") && sym[0x2a] == 40);
+        route(2,2,"[]",0,0,name);
+        break;
+    case 4: assert(dest == 1 && !strcmp(destination,name)); break;
+    }
+}
+static void name_limits(void) {
+    obj_t o = {0};
+    char input[270];
+    memset(input,'A',sizeof input);
+    strcpy(input+252,"路口");
+    obj_set(&o,"DestinationName",input);
+    assert(strlen(obj_get(&o,"DestinationName")) == 255);
+    strcpy(input+252,"𠮷");
+    obj_set(&o,"DestinationName",input);
+    assert(strlen(obj_get(&o,"DestinationName")) == 252);
+    obj_set(&o,"DestinationName","路\xe4\xb8");
+    assert(!strcmp(obj_get(&o,"DestinationName"),"路??"));
+    obj_set(&o,"DestinationName","\xc0\x80\xed\xa0\x80\xf4\x90\x80\x80北");
+    assert(!strcmp(obj_get(&o,"DestinationName"),"?????????北"));
+    assert(getdisp(NULL,2,1500) == 1.5);
+}
+
 static void ambiguity(int n) {
     switch (n) {
     case 0:
@@ -361,6 +424,8 @@ int main(int argc, char **argv) {
     assert(argc == 2);
     unsetenv("CPNAV_PS_PID");
     g_logpath = argv[1]; g_log = fopen(g_logpath,"a"); assert(g_log);
+    name_limits();
+    run(utf8_route, 2);
     views();
     run(ambiguity, 2);
     run(latency, 2);
